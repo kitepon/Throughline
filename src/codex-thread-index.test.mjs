@@ -198,7 +198,9 @@ test('listCodexThreadCandidates: sessionMetaCache reuses a rollout cwd by dev/in
     assert.equal(listCodexThreadCandidates({ codexHome: home, projectPath: project, sessionMetaCache }).length, 0);
     assert.equal(listCodexThreadCandidates({ codexHome: home, projectPath: moved, sessionMetaCache })[0].cwd, moved);
 
-    sessionMetaCache.entries.get(path).ino += 1; // a different file at the same path is read again
+    // A Windows file ID can be too large for addition by one to change the Number.
+    const cached = sessionMetaCache.entries.get(path);
+    cached.ino = cached.ino === 0 ? 1 : 0;
     assert.equal(listCodexThreadCandidates({ codexHome: home, projectPath: project, sessionMetaCache }).length, 1);
 
     sessionMetaCache.entries.get(path).meta.cwd = moved;
