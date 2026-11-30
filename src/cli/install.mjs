@@ -14,7 +14,7 @@
  * Cursor-facing hook は ~/.cursor/hooks.json へ upsert する（工場 hook は残す）。
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, copyFileSync, unlinkSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, readdirSync, copyFileSync, unlinkSync, rmSync } from 'node:fs';
 import { join, dirname, resolve, delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
@@ -33,6 +33,7 @@ import {
   isEquivalentCodexHookCommand,
   buildGrokHookCommand,
   buildCursorHookCommand,
+  buildNodeHookCommand,
   isThroughlineCursorHookCommand,
 } from '../hosts/hook-commands.mjs';
 export {
@@ -48,6 +49,7 @@ export {
   isEquivalentCodexHookCommand,
   buildGrokHookCommand,
   buildCursorHookCommand,
+  buildNodeHookCommand,
   isThroughlineCursorHookCommand,
 } from '../hosts/hook-commands.mjs';
 
@@ -302,6 +304,35 @@ function uninstallCursorHooks() {
   if (removed === 0) return { hooksPath, removed: 0 };
   writeFileSync(hooksPath, `${JSON.stringify(current, null, 2)}\n`);
   return { hooksPath, removed };
+}
+
+function createAntigravityHooks() {
+  return { throughline: { Stop: [
+    { type: 'command', command: buildNodeHookCommand('antigravity-hook stop'), timeout: 15 },
+  ] } };
+}
+
+function updateAntigravityHooks(uninstall) {
+  const directory = join(homedir(), '.gemini', 'config');
+  const hooksPath = join(directory, 'hooks.json');
+  const current = readSettings(hooksPath);
+  if (!current || typeof current !== 'object' || Array.isArray(current)) {
+    throw new Error('Antigravity hooks.json must contain an object');
+  }
+  if (uninstall && !Object.hasOwn(current, 'throughline')) return null;
+  if (uninstall) delete current.throughline;
+  else Object.assign(current, createAntigravityHooks());
+
+  mkdirSync(directory, { recursive: true });
+  const tempDirectory = mkdtempSync(join(directory, '.throughline-'));
+  try {
+    const tempPath = join(tempDirectory, 'hooks.json');
+    writeFileSync(tempPath, JSON.stringify(current, null, 2) + '\n', { mode: 0o600 });
+    renameSync(tempPath, hooksPath);
+  } finally {
+    rmSync(tempDirectory, { recursive: true, force: true });
+  }
+  return hooksPath;
 }
 
 function installSlashCommands(commandsDir) {
@@ -649,6 +680,7 @@ export async function run(args = []) {
     const codex = args.includes('--project') ? null : uninstallCodexHooks();
     const grok = args.includes('--project') ? null : uninstallGrokHooks();
     const cursor = args.includes('--project') ? null : uninstallCursorHooks();
+    const antigravity = args.includes('--project') ? null : updateAntigravityHooks(true);
     const removedCodexSkills = args.includes('--project') ? [] : uninstallCodexSkills(codexSkillsDir);
     console.log('Throughline hooks を削除しました。');
     console.log(`  ${settingsPath}`);
@@ -664,6 +696,7 @@ export async function run(args = []) {
     if (cursor?.removed > 0) {
       console.log(`  Cursor hooks 削除: ${cursor.removed} (${cursor.hooksPath})`);
     }
+    if (antigravity) console.log(`  Antigravity Stop removed (${antigravity})`);
     if (removedCodexSkills.length > 0) {
       console.log(`  Codex skills 削除: ${removedCodexSkills.join(', ')} (${codexSkillsDir})`);
     }
@@ -705,6 +738,7 @@ export async function run(args = []) {
   const codex = args.includes('--project') ? null : installCodexHooks();
   const grok = args.includes('--project') ? null : installGrokHooks();
   const cursor = args.includes('--project') ? null : installCursorHooks();
+  const antigravity = args.includes('--project') ? null : updateAntigravityHooks(false);
   const codexSkills = args.includes('--project') ? { installed: [], skipped: null } : installCodexSkills(codexSkillsDir);
   const monitorTask = ensureMonitorTaskFile({
     cwd: process.cwd(),
@@ -727,6 +761,7 @@ export async function run(args = []) {
   if (cursor) {
     console.log(`  ${cursor.hooksPath}`);
   }
+  if (antigravity) console.log(`  ${antigravity}`);
   console.log('');
   console.log('有効な hooks:');
   console.log('  SessionStart     → throughline session-start  (セッション記録・バトン消費・引き継ぎ注入)');
@@ -782,7 +817,7 @@ export async function run(args = []) {
  * Reads only <home>/.codex/hooks.json (to keep registered Codex command strings) and the Claude
  * auto-handoff setting; writes nothing.
  */
-export function harnessEntries({ home = homedir() } = {}) {
+export function harnessEntries({ home = homedir(), antigravity = false } = {}) {
   const claude = {};
   const add = (target, event, group) => { (target[event] ??= []).push(group); };
   for (const [event, group] of Object.entries(SC_HOOKS)) add(claude, event, group);
@@ -797,7 +832,10 @@ export function harnessEntries({ home = homedir() } = {}) {
     product: 'throughline',
     version: JSON.parse(readFileSync(join(PACKAGE_ROOT, 'package.json'), 'utf8')).version,
     mcpServers: {},
-    hooks: { claude, codex, cursor: createCursorHookEntries(), grok: createGrokHooksFile() },
+    hooks: {
+      claude, codex, cursor: createCursorHookEntries(), grok: createGrokHooksFile(),
+      ...(antigravity && { antigravity: createAntigravityHooks() }),
+    },
     permissions: {},
     settings: { codex: { 'features.hooks': true } },
     // Every command Throughline writes or wrote: the CLI script path, plus the PATH-form commands.

@@ -74,6 +74,9 @@ switch (cmd) {
   case 'uninstall':
     await (await import('../src/cli/install.mjs')).run(['--uninstall', ...rest]);
     break;
+  case 'antigravity-hook':
+    process.exitCode = await (await import('../src/hosts/antigravity.mjs')).runAntigravityHook(rest);
+    break;
   case 'process-turn':
     await (await import('../src/turn-processor.mjs')).run();
     break;
@@ -285,7 +288,7 @@ async function showHelp() {
   console.log(`throughline v${version}
 
 Usage:
-  throughline install           Register Claude, Codex, and Grok hooks
+  throughline install           Register Claude, Codex, Grok, Cursor, and Antigravity hooks
   throughline install --own-files
                               Place only Throughline's own files (slash commands, Codex skill);
                               for a host that writes the shared hook files from harness-entries
@@ -337,7 +340,7 @@ Usage:
   throughline factory-diagnostics --json
                               Read-only native factory readiness JSON. Never emits
                               session/prompt bodies, secrets, absolute paths, or raw state
-  throughline harness-entries --json [--home <absolute-dir>]
+  throughline harness-entries --json [--home <absolute-dir>] [--antigravity]
                               Print the native hooks and settings install writes into each harness
                               (bellteam.harness-entries.v1) for a host that is the one writer (ADR 0074)
   throughline storage locate --json

@@ -174,7 +174,7 @@ function isSameExecutablePath(a, b, realpath) {
 }
 
 
-function buildNodeHookCommand(subcommand, {
+export function buildNodeHookCommand(subcommand, {
   nodePath = resolveCodexHookNodePath(),
   cliScriptPath = join(PACKAGE_ROOT, 'bin', 'throughline.mjs'),
 } = {}) {

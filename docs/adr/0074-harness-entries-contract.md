@@ -31,6 +31,7 @@ Claude auto-handoff setting, and writes nothing. Every entry comes from the same
     "claude": { "SessionStart": [ { "hooks": [ { "type": "command", "command": "throughline session-start" } ] } ], "...": [] },
     "codex":  { "PreCompact": [ { "matcher": "auto", "hooks": [ { "type": "command", "command": "<node> <pkg>/bin/throughline.mjs codex-hook pre-compact", "timeout": 30, "...": "" } ] } ], "...": [] },
     "cursor": { "sessionStart": [ { "command": "<node> <pkg>/bin/throughline.mjs session-start", "timeout": 10 } ], "...": [] },
+    "antigravity": { "throughline": { "Stop": [{ "type": "command", "command": "<node> <pkg>/bin/throughline.mjs antigravity-hook stop", "timeout": 15 }] } },
     "grok":   { "hooks": { "SessionStart": [ "..." ], "UserPromptSubmit": [ "..." ], "Stop": [ "..." ] } }
   },
   "permissions": {},
@@ -110,3 +111,7 @@ flowchart LR
 - `src/cli/harness-entries.test.mjs` runs `install` in a sandbox home and asserts that every E1 group, item
   and the Grok file are exactly what `install` wrote, and that `owns.commandIncludes` identifies every item
   `install` wrote.
+
+Passing `--antigravity` adds Antigravity named native groups, like the keys in
+`~/.gemini/config/hooks.json`. Hosts that accept those groups request them explicitly.
+A managed host updates the delivered group and preserves all other groups. The same builder is used by standalone install.

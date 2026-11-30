@@ -10,6 +10,13 @@ shipped to npm but were not individually tagged on GitHub.
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-11-30
+
+### Added
+
+- Antigravity CLI Stop captures completed prompts and final answers for fresh-session
+  handoff through the existing project-scoped context CLI.
+
 ## [0.22.1] - 2026-11-28
 
 ### Fixed
@@ -3034,7 +3041,8 @@ two attempts, instrument first instead of patching again.
 
 ---
 
-[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.22.1...HEAD
+[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.23.0...HEAD
+[0.23.0]: https://github.com/kitepon/Throughline/compare/v0.22.1...v0.23.0
 [0.22.1]: https://github.com/kitepon/Throughline/compare/v0.22.0...v0.22.1
 [0.22.0]: https://github.com/kitepon/Throughline/compare/v0.21.3...v0.22.0
 [0.21.3]: https://github.com/kitepon/Throughline/compare/v0.21.2...v0.21.3

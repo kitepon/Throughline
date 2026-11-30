@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  ANTIGRAVITY_SESSION_PREFIX,
   CODEX_SESSION_PREFIX,
   CURSOR_SESSION_PREFIX,
   GROK_SESSION_PREFIX,
@@ -21,13 +22,15 @@ test('session prefixes are the canonical wire values', () => {
   assert.equal(CODEX_SESSION_PREFIX, 'codex:');
   assert.equal(GROK_SESSION_PREFIX, 'grok:');
   assert.equal(CURSOR_SESSION_PREFIX, 'cursor:');
-  assert.deepEqual([...NON_CLAUDE_SESSION_PREFIXES], ['codex:', 'grok:', 'cursor:']);
+  assert.equal(ANTIGRAVITY_SESSION_PREFIX, 'antigravity:');
+  assert.deepEqual([...NON_CLAUDE_SESSION_PREFIXES], ['codex:', 'grok:', 'cursor:', 'antigravity:']);
 });
 
 test('hostOfSessionId maps prefixes to hosts and defaults to claude', () => {
   assert.equal(hostOfSessionId('codex:0199aa'), 'codex');
   assert.equal(hostOfSessionId('grok:0199aa'), 'grok');
   assert.equal(hostOfSessionId('cursor:0199aa'), 'cursor');
+  assert.equal(hostOfSessionId('antigravity:0199aa'), 'antigravity');
   assert.equal(hostOfSessionId('0199aa-claude'), 'claude');
   assert.equal(hostOfSessionId(undefined), 'claude');
 });
@@ -61,7 +64,7 @@ test('isCodexSessionId / isGrokSessionId / isCursorSessionId reject non-strings'
 });
 
 test('every host adapter satisfies the shared hook contract', () => {
-  for (const sessionId of ['claude-session', 'codex:t1', 'grok:t1', 'cursor:t1']) {
+  for (const sessionId of ['claude-session', 'codex:t1', 'grok:t1', 'cursor:t1', 'antigravity:t1']) {
     const adapter = hostAdapterForSessionId(sessionId);
     assert.equal(typeof adapter.host, 'string');
     assert.equal(adapter.matchesSessionId(sessionId), true);

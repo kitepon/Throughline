@@ -1,13 +1,14 @@
 {
   "name": "throughline",
-  "version": "0.22.1",
+  "version": "0.23.0",
   "type": "module",
-  "description": "Persistent memory hooks for Claude Code, Codex, Grok, and Cursor (/clear-safe context compression)",
+  "description": "Persistent memory hooks for Claude Code, Codex, Grok, Cursor, and Antigravity CLI",
   "keywords": [
     "claude-code",
     "codex",
     "grok",
     "cursor",
+    "antigravity",
     "hooks",
     "context-compression",
     "llm"

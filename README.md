@@ -135,6 +135,11 @@ Handoff injection uses `sessionStart` `additional_context`. `/tl` does not
 auto-launch a successor Cursor chat — the next new conversation drinks the
 baton. See [ADR 0022](docs/adr/0022-cursor-host-capture.md).
 
+Antigravity CLI records completed prompts and final replies through its native
+`Stop` hook in `~/.gemini/config/hooks.json`. A launcher can carry those
+turns into a fresh session using the existing read-only [handoff context](#read-only-handoff-context-for-local-launchers).
+See [Antigravity capture and handoff](docs/architecture/antigravity-capture.md).
+
 <details>
 <summary><b>Also using Codex?</b> Global install registers Codex hooks too — click for details.</summary>
 
@@ -899,7 +904,7 @@ entry to the `tasks` array yourself:
 ## Commands
 
 公開版は冒頭のnpmバッジ、開発中の版は `package.json`、版ごとの変更は [CHANGELOG.md](CHANGELOG.md) を参照。Throughline supports Claude Code, Codex,
-Grok, and Cursor as documented host adapters. The versioned, read-only
+Grok, Cursor, and Antigravity CLI as documented above. The versioned, read-only
 `handoff-context` boundary opens only an existing database and leaves baton
 state, session ownership, and memory rows unchanged. Factory diagnostics,
 Observer, runtime-error, capture, and normal handoff behavior remain available

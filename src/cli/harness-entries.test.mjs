@@ -53,6 +53,10 @@ test('harness-entries lists exactly the native entries install writes (bellteam.
     assert.equal(Object.values(events).flat().length, Object.values(e1.hooks[harness]).flat().length, harness);
   }
   assert.deepEqual(json(join(home, '.grok', 'hooks', 'throughline.json')), e1.hooks.grok);
+  const withAntigravity = JSON.parse(throughline(['harness-entries', '--json', '--antigravity'], home, project));
+  const { antigravity, ...legacyHooks } = withAntigravity.hooks;
+  assert.deepEqual(legacyHooks, e1.hooks);
+  assert.deepEqual(json(join(home, '.gemini', 'config', 'hooks.json')), antigravity);
   assert.match(readFileSync(join(home, '.codex', 'config.toml'), 'utf8'), /^\[features\]\nhooks = true$/m);
 });
 
@@ -70,7 +74,7 @@ test('install --own-files places only Throughline\'s own files and leaves every 
   assert.ok(existsSync(join(home, '.codex', 'skills', 'throughline', 'SKILL.md')));
   assert.equal(readFileSync(join(home, '.codex', 'config.toml'), 'utf8'), config);
   for (const shared of [['.claude', 'settings.json'], ['.codex', 'hooks.json'], ['.cursor', 'hooks.json'],
-    ['.grok', 'hooks', 'throughline.json'], ['.cursor'], ['.grok']]) {
+    ['.grok', 'hooks', 'throughline.json'], ['.cursor'], ['.grok'], ['.gemini']]) {
     assert.ok(!existsSync(join(home, ...shared)), shared.join('/'));
   }
   assert.ok(!existsSync(join(project, '.vscode')));

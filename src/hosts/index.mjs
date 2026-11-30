@@ -5,11 +5,13 @@
  * `parseHookPayload` と `hostAdapterForSessionId` だけを使い、
  * ベンダー分岐を直接書かない。
  */
-import { hostOfSessionId, CLAUDE_HOST, CODEX_HOST, GROK_HOST, CURSOR_HOST } from './identity.mjs';
+import { hostOfSessionId, CLAUDE_HOST, CODEX_HOST, GROK_HOST, CURSOR_HOST, ANTIGRAVITY_HOST } from './identity.mjs';
 import { claudeHostAdapter } from './claude.mjs';
 import { codexHostAdapter } from './codex.mjs';
 import { grokHostAdapter, isGrokEnvelope, normalizeGrokHookPayload } from './grok.mjs';
 import { cursorHostAdapter, isCursorEnvelope, normalizeCursorHookPayload } from './cursor.mjs';
+
+import { antigravityHostAdapter } from './antigravity.mjs';
 
 export * from './identity.mjs';
 export { isGrokEnvelope, deriveGrokChatHistoryPath, normalizeGrokHookPayload } from './grok.mjs';
@@ -25,6 +27,7 @@ const ADAPTERS = Object.freeze({
   [CODEX_HOST]: codexHostAdapter,
   [GROK_HOST]: grokHostAdapter,
   [CURSOR_HOST]: cursorHostAdapter,
+  [ANTIGRAVITY_HOST]: antigravityHostAdapter,
 });
 
 /** Parse hook stdin, including the leading UTF-8 BOM emitted by Windows Cursor. */

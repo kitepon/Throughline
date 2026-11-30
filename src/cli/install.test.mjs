@@ -13,6 +13,7 @@ import {
   buildGrokHookCommand,
   createGrokHooksFile,
   createCursorHookEntries,
+  harnessEntries,
   installCodexAutoHandoffHook,
   isEquivalentCodexHookCommand,
   isThroughlineCodexHookCommand,
@@ -945,6 +946,30 @@ test('install は、入れる側の PATH が変わっても Codex hook の命令
     if (originalPath === undefined) delete process.env.PATH;
     else process.env.PATH = originalPath;
     unsilence();
+    home.restore();
+  }
+});
+
+test('Antigravity install and E1 share a Stop group and uninstall preserves other groups', async () => {
+  const home = makeTempHome();
+  const restoreOutput = silence();
+  try {
+    const directory = join(home.resolved, '.gemini', 'config');
+    const file = join(directory, 'hooks.json');
+    mkdirSync(directory, { recursive: true });
+    const other = { 'other-product': { Stop: [{ command: 'another-hook' }] } };
+    writeFileSync(file, JSON.stringify(other));
+
+    await run();
+    const entries = harnessEntries({ home: home.resolved, antigravity: true }).hooks.antigravity;
+    assert.match(entries.throughline.Stop[0].command, /antigravity-hook stop$/);
+    assert.deepEqual(JSON.parse(readFileSync(file)), { ...other, ...entries });
+    await run();
+    assert.deepEqual(JSON.parse(readFileSync(file)), { ...other, ...entries });
+    await run(['--uninstall']);
+    assert.deepEqual(JSON.parse(readFileSync(file)), other);
+  } finally {
+    restoreOutput();
     home.restore();
   }
 });

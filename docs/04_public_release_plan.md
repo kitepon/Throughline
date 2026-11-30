@@ -99,6 +99,9 @@ publish済みでも、上の確認が終わるまではrelease完了としない
   Grok予約環境変数でhostを確定し、camelCase／snake_caseの属性名を同じ境界で正規化する。
 - Cursor: `~/.cursor/hooks.json`へsessionStart / beforeSubmitPrompt / stopをupsertし、
   既存hookを保持する。注入は`additional_context`を使う。
+- Antigravity CLI: the named `throughline.Stop` group in `~/.gemini/config/hooks.json`
+  records L2 for the existing read-only context CLI. Managed hosts apply the
+  group from E1 with `--antigravity`. See [the capture contract](architecture/antigravity-capture.md).
 
 詳細な挙動は [README.md](../README.md)、host不変判断は [ADR 0021](adr/0021-grok-host-capture.md) と
 [ADR 0022](adr/0022-cursor-host-capture.md)を正とする。
