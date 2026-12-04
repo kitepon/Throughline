@@ -10,6 +10,16 @@ shipped to npm but were not individually tagged on GitHub.
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-05
+
+### Added
+
+- `observer-read --wire v2` answers `resync_required` with a `reason` (`cursor_invalid`, `project_changed`, `thread_gone`, `head_evicted`, `prefix_mismatch`, `source_gone`),
+  so a consumer can tell why its cursor went stale (ADR 0077).
+- `observer-read --wire v2 --since-completed-at <epoch ms>` returns the project's completed turns after that time from every conversation in the receipt window,
+  oldest first, with `historyTruncated=true` when the 256-entry receipt window may have dropped turns. A consumer that resyncs can now deliver other
+  conversations' turns and see a possible gap instead of losing it silently (BugHub 9d0288c9).
+
 ## [0.23.0] - 2026-11-30
 
 ### Added
@@ -3041,7 +3051,8 @@ two attempts, instrument first instead of patching again.
 
 ---
 
-[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.23.0...HEAD
+[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.24.0...HEAD
+[0.24.0]: https://github.com/kitepon/Throughline/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/kitepon/Throughline/compare/v0.22.1...v0.23.0
 [0.22.1]: https://github.com/kitepon/Throughline/compare/v0.22.0...v0.22.1
 [0.22.0]: https://github.com/kitepon/Throughline/compare/v0.21.3...v0.22.0

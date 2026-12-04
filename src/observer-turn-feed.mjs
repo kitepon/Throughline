@@ -23,6 +23,7 @@ const CURSOR_PREFIX = 'tlc1.';
 const PAGE_PREFIX = 'tlp1.';
 const DEFAULT_PAGE_LIMIT = 10;
 const MAX_PAGE_LIMIT = 100;
+const PENDING_BODY_GRACE_MS = 10 * 60 * 1000;
 
 /**
  * Resolves the latest completed-only parent and validates an optional opaque cursor.
@@ -74,7 +75,7 @@ export function resolveObserverTurnFeed({ projectPath, cursor = null, codexHome,
 export function readObserverTurnPage({
   projectPath, afterCursor = null, throughCursor = null, pageToken = null,
   limit = DEFAULT_PAGE_LIMIT, codexHome, receiptOptions, dbPath, maxBodyChars, maxTotalChars,
-  wire = 'v1',
+  wire = 'v1', sinceCompletedAt = null,
 } = {}) {
   assertPageLimit(limit);
   if (!OBSERVER_READ_WIRES.includes(wire)) throw new TypeError('observer read wire must be v1 or v2');
@@ -84,6 +85,13 @@ export function readObserverTurnPage({
   const normalizedAfter = afterCursor ?? null;
   const normalizedThrough = throughCursor ?? null;
   const normalizedPageToken = pageToken ?? null;
+  if (sinceCompletedAt !== null && sinceCompletedAt !== undefined) {
+    if (wire !== 'v2' || normalizedAfter !== null || normalizedThrough !== null || normalizedPageToken !== null ||
+      !Number.isSafeInteger(sinceCompletedAt) || sinceCompletedAt < 0) {
+      throw new TypeError('observer since read needs wire v2, a time and no cursor options');
+    }
+    return readSinceTurns({ candidates, projectSha256, project, since: sinceCompletedAt, limit, dbPath });
+  }
   let decodedPageToken = null;
   if (normalizedPageToken !== null && (normalizedAfter === null || normalizedThrough === null)) {
     throw new TypeError('observer page token requires afterCursor and throughCursor');
@@ -104,9 +112,9 @@ export function readObserverTurnPage({
     fixedThroughCursor = encodeObserverCursor(cursorShape(fixedThrough, projectSha256));
   } else {
     const decodedThrough = decodeCursorForRead(normalizedThrough, projectSha256);
-    if (!decodedThrough) return emptyReadResult('resync_required', normalizedAfter, wire);
+    if (!decodedThrough) return emptyReadResult('resync_required', normalizedAfter, wire, cursorProblem(normalizedThrough, projectSha256));
     const throughCandidate = validateCursorCandidate(decodedThrough, candidates);
-    if (!throughCandidate) return emptyReadResult('resync_required', normalizedAfter, wire);
+    if (!throughCandidate) return emptyReadResult('resync_required', normalizedAfter, wire, staleReason(decodedThrough, candidates));
     fixedThrough = fixedCandidate(throughCandidate, decodedThrough.length);
     fixedThroughCursor = normalizedThrough;
   }
@@ -123,14 +131,13 @@ export function readObserverTurnPage({
   }
 
   const decodedAfter = decodeCursorForRead(normalizedAfter, projectSha256);
-  if (!decodedAfter) return emptyReadResult('resync_required', normalizedAfter, wire);
+  if (!decodedAfter) return emptyReadResult('resync_required', normalizedAfter, wire, cursorProblem(normalizedAfter, projectSha256));
   const afterCandidate = validateCursorCandidate(decodedAfter, candidates);
-  if (!afterCandidate || fixedThrough.host === null && decodedAfter.host !== null) {
-    return emptyReadResult('resync_required', normalizedAfter, wire);
-  }
+  if (!afterCandidate) return emptyReadResult('resync_required', normalizedAfter, wire, staleReason(decodedAfter, candidates));
+  if (fixedThrough.host === null && decodedAfter.host !== null) return emptyReadResult('resync_required', normalizedAfter, wire, 'source_gone');
 
   const series = logicalDeltaSeries(decodedAfter, fixedThrough);
-  if (!series) return emptyReadResult('resync_required', normalizedAfter, wire);
+  if (!series) return emptyReadResult('resync_required', normalizedAfter, wire, staleReason(decodedAfter, [fixedThrough]));
   const { status, entries } = series;
   let offset = 0;
   if (decodedPageToken !== null) {
@@ -179,7 +186,11 @@ function claudeCandidates(projectPath, receiptOptions) {
     });
     grouped.set(threadHash, chain);
   }
-  return [...grouped].map(([threadHash, chain]) => candidate('claude', threadHash, chain, snapshot.history_floor, chain.at(-1)?._sessionId ?? null));
+  const windowOldestAt = Math.min(...snapshot.receipts.map((receipt) => receipt.completed_at));
+  return [...grouped].map(([threadHash, chain]) => ({
+    ...candidate('claude', threadHash, chain, snapshot.history_floor, chain.at(-1)?._sessionId ?? null),
+    windowDropped: snapshot.history_floor > 1, windowOldestAt,
+  }));
 }
 
 /**
@@ -519,12 +530,89 @@ function harnessOf(current) {
 
 function publicTurnEntry({ _sessionId: _sessionId, ...entry }) { return entry; }
 
-function emptyReadResult(status, afterCursor, wire = 'v1') {
+function emptyReadResult(status, afterCursor, wire = 'v1', reason = null) {
   return {
     schema: wire === 'v2' ? OBSERVER_READ_SCHEMA_V2 : OBSERVER_READ_SCHEMA, status, host: null, thread_sha256: null,
     afterCursor, throughCursor: null, turns: [], historyTruncated: false,
     page: { complete: true, nextToken: null },
+    ...(wire === 'v2' && reason ? { reason } : {}),
   };
+}
+
+/** ADR 0077: why a cursor no longer validates (wire v2 only). */
+function cursorProblem(token, projectSha256) {
+  let decoded;
+  try { decoded = decodeObserverCursor(token); } catch { return 'cursor_invalid'; }
+  return decoded.project_sha256 === projectSha256 ? null : 'project_changed';
+}
+
+function staleReason(cursor, candidates) {
+  const current = candidates.find((item) => item.host === cursor.host && item.threadHash === cursor.thread_sha256);
+  if (!current) return 'thread_gone';
+  return current.historyFloor > cursor.history_floor ? 'head_evicted' : 'prefix_mismatch';
+}
+
+/**
+ * ADR 0077: completed turns after a time from ALL conversations of the project, oldest first.
+ * shortcut: no page token, the caller repeats with the last completed_at; upgrade if one timestamp ever holds more than a page.
+ */
+function readSinceTurns({ candidates, projectSha256, project, since, limit, dbPath }) {
+  const base = (extra) => ({
+    schema: OBSERVER_READ_SCHEMA_V2, status: 'since', host: null, thread_sha256: null, afterCursor: null, throughCursor: null,
+    turns: [], historyTruncated: false, page: { complete: true, nextToken: null }, ...extra,
+  });
+  const latest = selectLatest(candidates);
+  if (latest?.ambiguous) return emptyReadResult('ambiguous_parent', null, 'v2');
+  const all = candidates.flatMap((item) => item.chain.filter((entry) => entry.completed_at > since).map((entry) => ({ entry, item })))
+    .sort((a, b) => a.entry.completed_at - b.entry.completed_at || a.entry.source_sha256.localeCompare(b.entry.source_sha256));
+  let end = Math.min(limit, all.length);
+  while (end < all.length && all[end].entry.completed_at === all[end - 1].entry.completed_at) end++;
+  const page = all.slice(0, end);
+  const complete = end >= all.length;
+  const current = latest ?? emptyCandidate();
+  const truncated = candidates.some((item) => item.windowDropped && since < item.windowOldestAt);
+  const header = {
+    host: harnessOf(current), thread_sha256: current.threadHash, historyTruncated: truncated,
+    page: { complete, nextToken: null },
+    throughCursor: complete ? encodeObserverCursor(cursorShape(current, projectSha256)) : null,
+  };
+  const turns = new Array(page.length);
+  const groups = new Map();
+  page.forEach((row, index) => { const key = row.item; groups.set(key, [...(groups.get(key) ?? []), index]); });
+  const pending = () => base({ ...header, status: 'projection_pending', throughCursor: null, page: { complete: false, nextToken: null } });
+  let lost = false;
+  for (const [item, indexes] of groups) {
+    const project_ = (from) => readCompletedPairProjection({
+      ...(dbPath === undefined ? {} : { dbPath }), sessionId: item.sessionId, projectRoot: project,
+      expectedPairs: indexes.slice(from).map((index) => { const { origin_sha256, user_sha256, assistant_sha256 } = page[index].entry; return { origin_sha256, user_sha256, assistant_sha256 }; }),
+      fullBodies: true,
+    });
+    let from = 0;
+    let projection = project_(0);
+    if (projection.status === 'pending') {
+      // The newest turn missing is a body not stored yet (retry later). Older bodies can be gone for good (pruned): deliver the newest
+      // run that projects and report the rest as a possible gap, so one dead body never blocks the read forever. Suffix projection is monotonic.
+      lost = true;
+      if (project_(indexes.length - 1).status === 'pending') {
+        // shortcut: a body missing for longer than this grace is treated as gone, not as capture lag; upgrade if capture can lag longer.
+        if (page[indexes.at(-1)].entry.completed_at > Date.now() - PENDING_BODY_GRACE_MS) return pending();
+        from = indexes.length;
+      } else {
+        let lo = 1; let hi = indexes.length - 1;
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (project_(mid).status === 'pending') lo = mid + 1; else hi = mid; }
+        from = lo; projection = project_(from);
+      }
+    }
+    const host = harnessOf(item);
+    indexes.slice(from).forEach((index, position) => {
+      const { turn_start: storedStart, ...projected } = projection.turns[position];
+      turns[index] = {
+        ...publicTurnEntry(page[index].entry), ...projected, host,
+        turn_start: host === CODEX_HOST ? TURN_START_PROMPT : publicTurnStart(storedStart),
+      };
+    });
+  }
+  return base({ ...header, historyTruncated: header.historyTruncated || lost, turns: turns.filter(Boolean) });
 }
 
 function pageTokenShape({ projectSha256, afterCursor, throughCursor, offset, entries }) {

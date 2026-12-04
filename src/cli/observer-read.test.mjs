@@ -18,8 +18,18 @@ function streams() {
 
 test('observer-read parses each supported option once and delegates validation to read library', () => {
   assert.deepEqual(parseArgs(['--project', '/repo', '--after-cursor', 'after', '--through-cursor', 'through', '--page-token', 'page', '--limit', '100', '--json']), {
-    projectPath: '/repo', afterCursor: 'after', throughCursor: 'through', pageToken: 'page', limit: 100, wire: 'v1', json: true,
+    projectPath: '/repo', afterCursor: 'after', throughCursor: 'through', pageToken: 'page', limit: 100, wire: 'v1', sinceCompletedAt: undefined, json: true,
   });
+  // ADR 0077: the since read is wire v2 only and excludes cursor options.
+  assert.equal(parseArgs(['--project', '/repo', '--wire', 'v2', '--since-completed-at', '1700000000000', '--json']).sinceCompletedAt, 1700000000000);
+  for (const argv of [
+    ['--project', '/repo', '--since-completed-at', '5', '--json'],
+    ['--project', '/repo', '--wire', 'v2', '--since-completed-at', '5', '--after-cursor', 'a', '--json'],
+    ['--project', '/repo', '--wire', 'v2', '--since-completed-at', '-1', '--json'],
+  ]) assert.throws(() => parseArgs(argv));
+  const sinceIo = streams(); let sinceInput;
+  assert.equal(run(['--project', '/repo', '--wire', 'v2', '--since-completed-at', '7', '--json'], { ...sinceIo, read(value) { sinceInput = value; return FIXED; } }), 0);
+  assert.deepEqual(sinceInput, { wire: 'v2', projectPath: '/repo', sinceCompletedAt: 7 });
   assert.equal(parseArgs(['--project', '/repo', '--wire', 'v2', '--json']).wire, 'v2');
   const io = streams(); let input;
   assert.equal(run(['--project', '/repo', '--json'], { ...io, read(value) { input = value; return FIXED; } }), 0);

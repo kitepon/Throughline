@@ -518,3 +518,129 @@ test('observer feed: Codex chain cache gives the same result, follows a changed 
     assert.equal(Object.keys(JSON.parse(readFileSync(join(dir, file), 'utf8')).entries).length, 1, 'and leaves the cache');
   } finally { rmSync(box.root, { recursive: true, force: true }); }
 });
+
+
+test('observer read v2: resync_required names why the cursor went stale (ADR 0077), v1 stays unchanged', () => {
+  const box = fixture();
+  try {
+    const base = { projectPath: box.project, codexHome: box.home, receiptOptions: box.receiptOptions };
+    const w = (session, n) => writeCompletedTurnReceipt({ projectPath: box.project, targetSessionId: session, originSessionId: 'o' + n, userBody: 'u' + n, assistantBody: 'a' + n, completedAt: n }, box.receiptOptions);
+    assert.equal(readObserverTurnPage({ ...base, afterCursor: 'tlc1.broken', wire: 'v2' }).reason, 'cursor_invalid');
+    assert.equal('reason' in readObserverTurnPage({ ...base, afterCursor: 'tlc1.broken' }), false, 'wire v1 has no reason');
+    for (let n = 1; n <= 3; n++) w('A', n);
+    const cursorA = resolveObserverTurnFeed({ ...base }).throughCursor;
+    const other = join(box.root, 'other-project');
+    assert.equal(readObserverTurnPage({ ...base, projectPath: box.other, afterCursor: cursorA, wire: 'v2' }).reason, 'project_changed');
+    for (let n = 10; n < 10 + 256; n++) w('B', n);
+    const flooded = readObserverTurnPage({ ...base, afterCursor: cursorA, wire: 'v2' });
+    assert.equal(flooded.status, 'resync_required');
+    assert.equal(flooded.reason, 'thread_gone');
+    const cursorB = resolveObserverTurnFeed({ ...base }).throughCursor;
+    w('B', 9000);
+    assert.equal(readObserverTurnPage({ ...base, afterCursor: cursorB, wire: 'v2' }).reason, 'head_evicted');
+    void other;
+  } finally { rmSync(box.root, { recursive: true, force: true }); }
+});
+
+test('observer read v2: since read returns turns of every conversation oldest first, pages by completed_at, and flags a dropped window', () => {
+  const box = fixture();
+  const dbPath = join(box.root, 'throughline.db');
+  let db;
+  try {
+    db = createProjectionDb(dbPath, box.project, 'conv-a');
+    db.prepare('INSERT INTO sessions (session_id, project_path) VALUES (?, ?)').run('conv-b', box.project);
+    const base = { projectPath: box.project, codexHome: box.home, receiptOptions: box.receiptOptions, dbPath, wire: 'v2' };
+    addClaudeTurn(box, db, { sessionId: 'conv-a', origin: 'oa1', turn: 1, user: 'a-user-1', assistant: 'a-asst-1', at: 100 });
+    addClaudeTurn(box, db, { sessionId: 'conv-b', origin: 'ob1', turn: 1, user: 'b-user-1', assistant: 'b-asst-1', at: 200 });
+    addClaudeTurn(box, db, { sessionId: 'conv-a', origin: 'oa2', turn: 2, user: 'a-user-2', assistant: 'a-asst-2', at: 300 });
+    const all = readObserverTurnPage({ ...base, sinceCompletedAt: 100 });
+    assert.equal(all.status, 'since');
+    assert.deepEqual(all.turns.map((turn) => [turn.user, turn.completed_at]), [['b-user-1', 200], ['a-user-2', 300]], 'strictly after T, both conversations');
+    assert.equal(new Set(all.turns.map((turn) => turn.thread_sha256)).size, 2);
+    assert.equal(all.turns.every((turn) => turn.host === 'claude'), true);
+    assert.deepEqual(all.page, { complete: true, nextToken: null });
+    assert.equal(all.historyTruncated, false);
+    const resumed = readObserverTurnPage({ ...base, afterCursor: all.throughCursor });
+    assert.deepEqual([resumed.status, resumed.turns.length], ['delta', 0], 'throughCursor of a complete read is a valid cursor with nothing new');
+    const first = readObserverTurnPage({ ...base, sinceCompletedAt: 0, limit: 2 });
+    assert.deepEqual(first.turns.map((turn) => turn.completed_at), [100, 200]);
+    assert.deepEqual(first.page, { complete: false, nextToken: null });
+    assert.equal(first.throughCursor, null);
+    const rest = readObserverTurnPage({ ...base, sinceCompletedAt: 200, limit: 2 });
+    assert.deepEqual(rest.turns.map((turn) => turn.completed_at), [300]);
+    assert.notEqual(rest.throughCursor, null);
+    assert.equal(readObserverTurnPage({ ...base, sinceCompletedAt: 300 }).turns.length, 0);
+    for (const bad of [{ wire: 'v1' }, { afterCursor: all.throughCursor }, { pageToken: 'tlp1.x' }, { sinceCompletedAt: -1 }, { sinceCompletedAt: 1.5 }]) {
+      assert.throws(() => readObserverTurnPage({ ...base, sinceCompletedAt: 1, ...bad }), TypeError);
+    }
+    // A full window that dropped older turns: a read from before the oldest retained turn may have lost some.
+    const full = fixture();
+    const fullDbPath = join(full.root, 'throughline.db');
+    let fullDb;
+    try {
+      fullDb = createProjectionDb(fullDbPath, full.project, 'one-conversation');
+      for (let n = 1; n <= 258; n++) addClaudeTurn(full, fullDb, { sessionId: 'one-conversation', origin: 'o' + n, turn: n, user: 'u' + n, assistant: 'a' + n, at: n });
+      const fullBase = { projectPath: full.project, codexHome: full.home, receiptOptions: full.receiptOptions, dbPath: fullDbPath, wire: 'v2', limit: 5 };
+      assert.equal(readObserverTurnPage({ ...fullBase, sinceCompletedAt: 2 }).historyTruncated, true, 'turns 1-2 left the window');
+      assert.equal(readObserverTurnPage({ ...fullBase, sinceCompletedAt: 3 }).historyTruncated, false, 'T at or after the oldest retained turn loses nothing');
+    } finally { fullDb?.close(); rmSync(full.root, { recursive: true, force: true }); }
+  } finally {
+    db?.close();
+    rmSync(box.root, { recursive: true, force: true });
+  }
+});
+
+
+test('observer read v2: since read delivers the newest run with bodies and flags pruned older bodies instead of blocking', () => {
+  const box = fixture();
+  const dbPath = join(box.root, 'throughline.db');
+  let db;
+  try {
+    db = createProjectionDb(dbPath, box.project, 'conv-a');
+    const base = { projectPath: box.project, codexHome: box.home, receiptOptions: box.receiptOptions, dbPath, wire: 'v2', sinceCompletedAt: 0 };
+    addClaudeTurn(box, db, { sessionId: 'conv-a', origin: 'o1', turn: 1, user: 'u1', assistant: 'a1', at: 10 });
+    addClaudeTurn(box, db, { sessionId: 'conv-a', origin: 'o2', turn: 2, user: 'u2', assistant: 'a2', at: 20 });
+    const recent = Date.now() - 1000;
+    addClaudeTurn(box, db, { sessionId: 'conv-a', origin: 'o3', turn: 3, user: 'u3', assistant: 'a3', at: recent });
+    db.prepare('DELETE FROM bodies WHERE turn_number = 1').run();
+    const gap = readObserverTurnPage(base);
+    assert.equal(gap.status, 'since');
+    assert.deepEqual(gap.turns.map((turn) => turn.user), ['u2', 'u3']);
+    assert.equal(gap.historyTruncated, true, 'the pruned older turn is reported as a possible gap');
+    db.prepare('DELETE FROM bodies WHERE turn_number = 3').run();
+    assert.equal(readObserverTurnPage(base).status, 'projection_pending', 'a recent body not stored yet is retried, not skipped');
+    db.prepare('DELETE FROM bodies WHERE turn_number = 2').run();
+    const dead = readObserverTurnPage({ ...base, sinceCompletedAt: 0 });
+    assert.equal(dead.status, 'projection_pending');
+    // every body gone for longer than the grace: nothing to deliver, a gap is reported, the read does not block
+    const old = readObserverTurnPage({ ...base, sinceCompletedAt: 0, limit: 1 });
+    assert.deepEqual([old.status, old.turns.length, old.historyTruncated], ['since', 0, true]);
+  } finally {
+    db?.close();
+    rmSync(box.root, { recursive: true, force: true });
+  }
+});
+
+
+test('observer read v2: since pages never split one completed_at across a page edge', () => {
+  const box = fixture();
+  const dbPath = join(box.root, 'throughline.db');
+  let db;
+  try {
+    db = createProjectionDb(dbPath, box.project, 'conv-a');
+    db.prepare('INSERT INTO sessions (session_id, project_path) VALUES (?, ?)').run('conv-b', box.project);
+    const base = { projectPath: box.project, codexHome: box.home, receiptOptions: box.receiptOptions, dbPath, wire: 'v2', sinceCompletedAt: 0, limit: 1 };
+    addClaudeTurn(box, db, { sessionId: 'conv-a', origin: 'oa', turn: 1, user: 'ua', assistant: 'aa', at: 50 });
+    addClaudeTurn(box, db, { sessionId: 'conv-b', origin: 'ob', turn: 1, user: 'ub', assistant: 'ab', at: 50 });
+    addClaudeTurn(box, db, { sessionId: 'conv-a', origin: 'oa2', turn: 2, user: 'ua2', assistant: 'aa2', at: 60 });
+    const first = readObserverTurnPage(base);
+    assert.deepEqual(first.turns.map((turn) => turn.completed_at), [50, 50], 'both turns of the same timestamp come together although limit is 1');
+    assert.equal(first.page.complete, false);
+    const next = readObserverTurnPage({ ...base, sinceCompletedAt: 50 });
+    assert.deepEqual(next.turns.map((turn) => turn.completed_at), [60]);
+    assert.equal(next.page.complete, true);
+  } finally {
+    db?.close();
+    rmSync(box.root, { recursive: true, force: true });
+  }
+});

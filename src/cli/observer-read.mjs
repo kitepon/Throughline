@@ -10,7 +10,7 @@ const ERRORS = Object.freeze({
 });
 
 export function parseArgs(argv = []) {
-  const out = { projectPath: null, afterCursor: undefined, throughCursor: undefined, pageToken: undefined, limit: undefined, wire: 'v1', json: false };
+  const out = { projectPath: null, afterCursor: undefined, throughCursor: undefined, pageToken: undefined, limit: undefined, wire: 'v1', sinceCompletedAt: undefined, json: false };
   const seen = new Set();
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index];
@@ -18,7 +18,7 @@ export function parseArgs(argv = []) {
       if (seen.has(arg)) throw new TypeError('duplicate option');
       seen.add(arg); out.json = true; continue;
     }
-    if (!['--project', '--after-cursor', '--through-cursor', '--page-token', '--limit', '--wire'].includes(arg) || seen.has(arg)) {
+    if (!['--project', '--after-cursor', '--through-cursor', '--page-token', '--limit', '--wire', '--since-completed-at'].includes(arg) || seen.has(arg)) {
       throw new TypeError('invalid option');
     }
     const value = argv[++index];
@@ -29,10 +29,15 @@ export function parseArgs(argv = []) {
     else if (arg === '--through-cursor') out.throughCursor = value;
     else if (arg === '--page-token') out.pageToken = value;
     else if (arg === '--wire') out.wire = parseWire(value);
+    else if (arg === '--since-completed-at') out.sinceCompletedAt = parseSince(value);
     else out.limit = parseLimit(value);
   }
   if (!out.json || !out.projectPath || (out.pageToken !== undefined && (out.afterCursor === undefined || out.throughCursor === undefined))) {
     throw new TypeError('missing required option');
+  }
+  // ADR 0077: the since read is wire v2 only and takes no cursor options.
+  if (out.sinceCompletedAt !== undefined && (out.wire !== 'v2' || out.afterCursor !== undefined || out.throughCursor !== undefined || out.pageToken !== undefined)) {
+    throw new TypeError('invalid option combination');
   }
   return out;
 }
@@ -48,6 +53,7 @@ export function run(argv = [], { read = readObserverTurnPage, stdout = process.s
       ...(args.throughCursor === undefined ? {} : { throughCursor: args.throughCursor }),
       ...(args.pageToken === undefined ? {} : { pageToken: args.pageToken }),
       ...(args.limit === undefined ? {} : { limit: args.limit }),
+      ...(args.sinceCompletedAt === undefined ? {} : { sinceCompletedAt: args.sinceCompletedAt }),
     });
     writeJson(stdout, result);
     return 0;
@@ -61,6 +67,13 @@ export function run(argv = [], { read = readObserverTurnPage, stdout = process.s
 function parseWire(value) {
   if (!OBSERVER_READ_WIRES.includes(value)) throw new TypeError('invalid wire');
   return value;
+}
+
+function parseSince(value) {
+  if (!/^\d+$/.test(value)) throw new TypeError('invalid since');
+  const since = Number(value);
+  if (!Number.isSafeInteger(since)) throw new TypeError('invalid since');
+  return since;
 }
 
 function parseLimit(value) {

@@ -59,3 +59,5 @@ hard failureは例外で拒否する。CLIが例外本文、path、session、cur
 - DB遅延やresyncをprocess failureと誤認せず、page token改変やDB破損を成功JSONへ丸めない。
 - 内部例外や端末固有pathがadapter境界から漏れない。
 - waitのdeadline、poll、signal／parent disconnect契約は別ADR／Taskで扱い、read CLIへ混ぜない。
+
+> Later addition: wire v2 also accepts `--since-completed-at <epoch ms>` (no cursor options) and answers `resync_required` with a `reason`; see [ADR 0077](0077-observer-resync-reason-and-since-read.md).
