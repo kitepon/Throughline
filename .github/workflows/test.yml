@@ -81,7 +81,7 @@ jobs:
           node --test scripts/verify-release-commit.test.mjs
           node "${{ runner.temp }}/testgate/bin/testgate.mjs" run \
             --base "origin/${{ github.base_ref }}" \
-            -- node --import ./src/test-env.mjs --test src/
+            -- node --import ./src/test-env.mjs --test 'src/**/*.test.mjs'
           tail -n 1 "${XDG_STATE_HOME:-$HOME/.local/state}/testgate/log.jsonl" || true
 
   # main へ着地した後、全変更が main に反映済みで PR の無いリモートブランチを消す（標準テンプレート docs/ci-template.md）。

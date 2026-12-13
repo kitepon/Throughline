@@ -21,7 +21,7 @@ function run(cmd) {
 const full = process.env.TESTGATE_FULL === '1' || process.argv.includes('--full') || !existsSync(TESTGATE);
 if (full) process.exit(run(FULL));
 
-// A named file makes testgate pass through to a full run, so the single file runs apart from the directory target.
+// A named file makes testgate pass through to a full run, so the single file runs apart from the glob target (quoted: no shell expansion; Node 24 does not recurse a directory argument).
 const first = run([...NODE_TEST, 'scripts/verify-release-commit.test.mjs']);
 if (first !== 0) process.exit(first);
-process.exit(run([process.execPath, TESTGATE, 'run', '--base', BASE, '--', ...NODE_TEST, 'src/']));
+process.exit(run([process.execPath, TESTGATE, 'run', '--base', BASE, '--', ...NODE_TEST, 'src/**/*.test.mjs']));
