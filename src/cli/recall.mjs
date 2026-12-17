@@ -24,7 +24,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { settleFirstRead } from '../db.mjs';
 import { readSessionKind } from '../session-kind.mjs';
-import { formatTime } from '../handoff-record.mjs';
+import { formatDateTime } from '../handoff-record.mjs';
 import { groupL3ByTurn, buildPartsSummary } from '../l3-summary.mjs';
 import { dataRoot } from '../storage-roots.mjs';
 
@@ -139,7 +139,7 @@ export function renderRecallL2(db, { sessionId, beforeMs, last }) {
     return { text: lines.join('\n'), turnCount: 0 };
   }
 
-  const range = `${formatTime(selected[0].minCreatedAt)}〜${formatTime(selected[selected.length - 1].maxCreatedAt)}`;
+  const range = `${formatDateTime(selected[0].minCreatedAt)}〜${formatDateTime(selected[selected.length - 1].maxCreatedAt)}`;
   lines.push(`## Throughline recall (L2): ${selected.length}ターン (${range}, 古い順)`);
   if (selected.length < last) {
     lines.push(`（--last ${last} のうち DB に存在するのは ${selected.length} ターンのみ）`);
@@ -163,7 +163,7 @@ export function renderRecallL2(db, { sessionId, beforeMs, last }) {
       const isLast = i === rows.length - 1;
       const partCounts = isLast ? (l3ByTurn.get(turn.turnKey)?.partCounts ?? new Map()) : new Map();
       const suffix = buildPartsSummary(partCounts);
-      lines.push(`[${formatTime(r.created_at)}] [${r.role}]: ${r.text}${suffix}`);
+      lines.push(`[${formatDateTime(r.created_at)}] [${r.role}]: ${r.text}${suffix}`);
     }
   }
   return { text: lines.join('\n'), turnCount: selected.length };
@@ -203,7 +203,7 @@ export function renderRecallL1(db, { sessionId, beforeMs, skip, last = null }) {
   let summarizedCount = 0;
   const bodyLines = [];
   for (const turn of selected) {
-    const time = formatTime(turn.minCreatedAt);
+    const time = formatDateTime(turn.minCreatedAt);
     const skels = skelByTurn.get(turn.turnKey);
     if (skels && skels.length > 0) {
       summarizedCount += 1;
@@ -217,7 +217,7 @@ export function renderRecallL1(db, { sessionId, beforeMs, skip, last = null }) {
     }
   }
 
-  const range = `${formatTime(selected[0].minCreatedAt)}〜${formatTime(selected[selected.length - 1].minCreatedAt)}`;
+  const range = `${formatDateTime(selected[0].minCreatedAt)}〜${formatDateTime(selected[selected.length - 1].minCreatedAt)}`;
   lines.push(
     `## Throughline recall (L1): 全${selected.length}ターン / 要約済み ${summarizedCount} (${range}, 古い順)`,
   );

@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { parseRecallArgs, renderRecallL2, renderRecallL1 } from './recall.mjs';
+import { parseDetailArg } from '../sc-detail.mjs';
 
 const BIN = fileURLToPath(new URL('../../bin/throughline.mjs', import.meta.url));
 
@@ -99,6 +100,18 @@ test('parseRecallArgs: mode/session/before are required, --l2 requires --last', 
   assert.equal(ok.mode, 'l1');
   assert.equal(ok.beforeMs, Date.parse('2026-07-18T00:00:00.482Z'));
   assert.equal(ok.skip, 7);
+});
+
+test('recall --l2: every line and the range carry the date (multi-day sessions), and the stamp is accepted by detail', () => {
+  const db = makeDb();
+  seedTurns(db, { turns: 3 });
+  const { text } = renderRecallL2(db, { sessionId: 's1', beforeMs: BASE + 10 * 60_000, last: 3 });
+  const stamp = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
+  assert.match(text, new RegExp(`\\(${stamp.source}〜${stamp.source}, 古い順\\)`));
+  for (const l of text.split('\n').filter((x) => /\[(user|assistant)\]:/.test(x))) {
+    assert.match(l, new RegExp(`^\\[${stamp.source}\\] \\[`));
+  }
+  assert.ok(parseDetailArg(text.match(stamp)[0]), 'detail parses the printed stamp');
 });
 
 test('recall --l2: strict less-than ms boundary, newest-first selection, oldest-first output', () => {
@@ -206,7 +219,7 @@ test('recall --l1: skip jumps over the --l2 range; summarized and unsummarized t
   assert.equal(summarizedCount, 2);
   assert.match(text, /全4ターン \/ 要約済み 2/);
   assert.ok(text.includes('sum-1') && text.includes('sum-2'));
-  assert.match(text, /\(未要約\) 全文: throughline detail \d{2}:\d{2}:\d{2}/);
+  assert.match(text, /\(未要約\) 全文: throughline detail \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
   assert.ok(!text.includes('q-05'), 'skipped turns (--l2 range) must not appear');
   // 古い順: sum-1 が未要約 turn 4 より先
   assert.ok(text.indexOf('sum-1') < text.indexOf('(未要約)'));
