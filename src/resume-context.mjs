@@ -103,6 +103,9 @@ function textForHandoff(row) {
 // この文字数で打ち切り、全文は L2 セクション側を参照させる。
 const ANCHOR_MAX_CHARS = 600;
 
+// 現在地の本文が L2 に全文で載る時の参照文。最新の user / assistant は L2 でも各 role の最後の行なので一意に辿れる。
+const ANCHOR_REF_TEXT = (row) => `（全文は下の「直前の対話」の最後の [${row.role}] 行）`;
+
 function truncateForAnchor(text) {
   const normalized = text.replace(/\n+/g, ' ').trim();
   if (normalized.length <= ANCHOR_MAX_CHARS) return normalized;
@@ -167,20 +170,17 @@ function buildResumeSections(
 
   // 現在地アンカー: 引き継ぎ時のみ、最新 user / assistant turn をヘッダ直下に再掲する。
   // L2 末尾アンカーだけだと、長い L2 で注意が前半に固着して話の流れを取り違える事例があった。
+  // anchorRefs: 同じ本文が L2 に全文で載る行は、本文を繰り返さず L2 の行を指す（C8、ADR 0078）。
   const anchorLines = [];
-  if (isInheritance && recentBodies.length > 0) {
-    const { latestUser, latestAssistant } = pickLatestExchange(recentBodies);
-    if (latestUser) {
-      anchorLines.push(
-        `**最新ユーザー指示** [${latestUser.time}]: ${truncateForAnchor(latestUser.text)}`,
-      );
-    }
-    if (latestAssistant) {
-      anchorLines.push(
-        `**直前のアシスタント** [${latestAssistant.time}]: ${truncateForAnchor(latestAssistant.text)}`,
-      );
-    }
-  }
+  const anchorRefs = [];
+  const latest = isInheritance && recentBodies.length > 0 ? pickLatestExchange(recentBodies) : {};
+  const addAnchor = (label, row) => {
+    if (!row) return;
+    anchorRefs.push({ index: anchorLines.length, row, ref: `**${label}** [${row.time}]: ${ANCHOR_REF_TEXT(row)}` });
+    anchorLines.push(`**${label}** [${row.time}]: ${truncateForAnchor(row.text)}`);
+  };
+  addAnchor('最新ユーザー指示', latest.latestUser);
+  addAnchor('直前のアシスタント', latest.latestAssistant);
 
   const l1Lines = [];
   for (const r of record.memory.l1Summaries) {
@@ -218,20 +218,36 @@ function buildResumeSections(
     const partCounts = isLastOfTurn ? (l3ByTurn.get(key)?.partCounts ?? new Map()) : new Map();
     const suffix = buildPartsSummary(partCounts);
     const rest = `[${r.role}]: ${r.text}${suffix}`;
-    l2Lines.push({
+    const l2Line = {
       text: `[${r.time}] ${rest}`,
       rest,
       time: r.time,
       role: r.role,
       turnKey: key,
       createdAt: r.createdAt,
-    });
+    };
+    l2Lines.push(l2Line);
+    for (const ref of anchorRefs) if (ref.row === r) ref.l2Line = l2Line;
   }
 
-  return { header, anchorTitle: DEFAULT_ANCHOR_TITLE, anchorLines, l1Lines, l2Lines };
+  return { header, anchorTitle: DEFAULT_ANCHOR_TITLE, anchorLines, anchorRefs, l1Lines, l2Lines };
 }
 
-function joinSections({ header, anchorTitle, anchorLines, l1Lines, l2Lines }, { l1Note = null, l2Note = null } = {}) {
+/**
+ * 同じ本文が出力の L2 に全文で載る現在地の行は、本文を L2 の行への参照に置き換える。
+ * emittedL2 = 実際に出力する L2 行の集合（切り詰めた行は別 object なので含まれず、本文を残す）。
+ */
+function resolveAnchorLines(sections, emittedL2) {
+  const lines = [...sections.anchorLines];
+  for (const { index, ref, l2Line } of sections.anchorRefs ?? []) {
+    if (l2Line && emittedL2.has(l2Line)) lines[index] = ref;
+  }
+  return lines;
+}
+
+function joinSections(sections, { l1Note = null, l2Note = null } = {}) {
+  const { header, anchorTitle, l1Lines, l2Lines } = sections;
+  const anchorLines = resolveAnchorLines(sections, new Set(l2Lines));
   const lines = [header];
   if (anchorLines.length > 0) {
     lines.push('');
@@ -455,15 +471,28 @@ function groupL2Turns(l2Lines) {
 }
 
 /** 組み立て済みのセクションを、予算内の注入テキストにする（/clear の引き継ぎと自動圧縮後の継続が共有）。 */
-function renderBudgetedSections(db, sections, { sessionId, excludeOriginId, maxChars }) {
+function renderBudgetedSections(db, sections, opts) {
+  // 現在地の本文を L2 への参照にできるのは、その行が L2 に全文で入る時だけ。入らなかった参照は
+  // 本文に戻して、予算の計算からやり直す（記憶を減らさない。ADR 0078）。許可する参照は毎回減るので終わる。
+  const allowed = new Set(sections.anchorRefs ?? []);
+  for (;;) {
+    const out = renderBudgetedOnce(db, sections, opts, allowed);
+    if (out.unresolved.length === 0) return out.result;
+    for (const ref of out.unresolved) allowed.delete(ref);
+  }
+}
+
+function renderBudgetedOnce(db, sections, { sessionId, excludeOriginId, maxChars }, allowed) {
   const turns = groupL2Turns(sections.l2Lines);
+  const anchorLines = [...sections.anchorLines];
+  for (const ref of allowed) anchorLines[ref.index] = ref.ref;
 
   // 固定部 (ヘッダ + アンカー + セクション見出し + 案内予約) のコスト
   const fixedCost =
     lineCost(sections.header) +
-    (sections.anchorLines.length > 0
+    (anchorLines.length > 0
       ? lineCost('') + lineCost(sections.anchorTitle) +
-        sections.anchorLines.reduce((a, l) => a + lineCost(l), 0)
+        anchorLines.reduce((a, l) => a + lineCost(l), 0)
       : 0) +
     lineCost('') + lineCost('### 直前の対話 (L2 / active work thread, 古い順)');
 
@@ -529,11 +558,14 @@ function renderBudgetedSections(db, sections, { sessionId, excludeOriginId, maxC
     older,
   });
 
+  const emitted = new Set(keptTurns.flatMap((t) => t.lines));
+  const unresolved = [...allowed].filter((ref) => !emitted.has(ref.l2Line));
+
   const lines = [sections.header];
-  if (sections.anchorLines.length > 0) {
+  if (anchorLines.length > 0) {
     lines.push('');
     lines.push(sections.anchorTitle);
-    lines.push(...sections.anchorLines);
+    lines.push(...anchorLines);
   }
   lines.push('');
   lines.push(...guidanceLines);
@@ -547,13 +579,16 @@ function renderBudgetedSections(db, sections, { sessionId, excludeOriginId, maxC
   const text = lines.join('\n');
 
   return {
-    text,
-    totalChars: text.length,
-    injectedL2Turns,
-    remainingL2Turns,
-    olderTurns: older.total,
-    olderSummarized: older.summarized,
-    truncatedNewestL2,
+    unresolved,
+    result: {
+      text,
+      totalChars: text.length,
+      injectedL2Turns,
+      remainingL2Turns,
+      olderTurns: older.total,
+      olderSummarized: older.summarized,
+      truncatedNewestL2,
+    },
   };
 }
 

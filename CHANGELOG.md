@@ -10,6 +10,14 @@ shipped to npm but were not individually tagged on GitHub.
 
 ## [Unreleased]
 
+## [0.24.1] - 2026-12-17
+
+### Changed
+
+- The 現在地 anchor of the /clear handoff no longer repeats the latest user/assistant text that the L2 block below already carries in full: it keeps the label and time and points to the last
+  `[user]` / `[assistant]` line of L2 (about 2 KB less per handoff, or that much more earlier L2 within the 9,500-char budget). When L2 cannot carry the line in full (budget cut, outside the window) the anchor keeps its own body, so no memory is lost (ADR 0078).
+- `throughline recall` stamps lines and ranges with the date (`YYYY-MM-DDTHH:MM:SS`, accepted as-is by `throughline detail`), so multi-day sessions need no extra call to tell the day.
+
 ## [0.24.0] - 2026-12-05
 
 ### Added
@@ -3051,7 +3059,8 @@ two attempts, instrument first instead of patching again.
 
 ---
 
-[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.24.0...HEAD
+[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.24.1...HEAD
+[0.24.1]: https://github.com/kitepon/Throughline/compare/v0.24.0...v0.24.1
 [0.24.0]: https://github.com/kitepon/Throughline/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/kitepon/Throughline/compare/v0.22.1...v0.23.0
 [0.22.1]: https://github.com/kitepon/Throughline/compare/v0.22.0...v0.22.1

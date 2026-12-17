@@ -30,6 +30,16 @@ export function formatTime(unixMs) {
   return `${hh}:${mm}:${ss}`;
 }
 
+/**
+ * Unix ms を YYYY-MM-DDTHH:MM:SS 形式に変換する。`throughline detail` にそのまま渡せる（複数日の会話で日を区別する）。
+ */
+export function formatDateTime(unixMs) {
+  const d = new Date(unixMs);
+  const mo = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${d.getFullYear()}-${mo}-${day}T${formatTime(unixMs)}`;
+}
+
 function loadSession(db, sessionId) {
   try {
     return db

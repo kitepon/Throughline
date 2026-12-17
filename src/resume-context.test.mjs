@@ -181,10 +181,10 @@ test('buildResumeContext: legacy disclosure is removed only from assistant memor
   });
 
   assert.ok(text);
-  assert.equal(text.split(disclosure).length - 1, 2, 'user quote remains in anchor and L2 only');
+  assert.equal(text.split(disclosure).length - 1, 1, 'user quote appears once: in L2 (the anchor points to it)');
   assert.doesNotMatch(text, /\[assistant\]: 「Throughline で前のセッションから/);
   assert.match(text, /\[assistant\]: 本題の応答です。/);
-  assert.match(text, /\*\*直前のアシスタント\*\* \[\d\d:\d\d:\d\d\]: 本題の応答です。/);
+  assert.match(text, /\*\*直前のアシスタント\*\* \[\d\d:\d\d:\d\d\]: （全文は下の「直前の対話」の最後の \[assistant\] 行）/);
 });
 
 test('buildResumeContext: 現在地 anchor surfaces the latest user/assistant exchange above L1/L2', () => {
@@ -222,42 +222,52 @@ test('buildResumeContext: 現在地 anchor surfaces the latest user/assistant ex
   assert.ok(l2Idx > anchorIdx, '現在地 anchor must appear before the L2 section');
 
   // The anchor must point to turn 25 (the latest), not any earlier turn.
-  assert.match(text, /\*\*最新ユーザー指示\*\* \[\d\d:\d\d:\d\d\]: user turn 25$/m);
-  assert.match(text, /\*\*直前のアシスタント\*\* \[\d\d:\d\d:\d\d\]: assistant turn 25$/m);
+  // 本文は L2 に全文であるので、現在地は本文を繰り返さず L2 の最後の行を指す（ADR 0078）。
+  assert.match(text, /\*\*最新ユーザー指示\*\* \[\d\d:\d\d:\d\d\]: （全文は下の「直前の対話」の最後の \[user\] 行）$/m);
+  assert.match(text, /\*\*直前のアシスタント\*\* \[\d\d:\d\d:\d\d\]: （全文は下の「直前の対話」の最後の \[assistant\] 行）$/m);
+  assert.match(text, /^\[\d\d:\d\d:\d\d\] \[user\]: user turn 25$/m);
+  assert.match(text, /^\[\d\d:\d\d:\d\d\] \[assistant\]: assistant turn 25$/m);
 });
 
-test('buildResumeContext: 現在地 anchor truncates long bodies but full body still appears in L2', () => {
+test('buildResumeContext: 現在地 anchor does not repeat a long body that L2 carries in full', () => {
   const db = makeDb();
   const longText = 'a'.repeat(1200);
-  insertBody(db, {
-    session: 'new',
-    origin: 'old',
-    turn: 1,
-    role: 'assistant',
-    text: longText,
-    createdAt: 1000,
-  });
+  insertBody(db, { session: 'new', origin: 'old', turn: 1, role: 'assistant', text: longText, createdAt: 1000 });
 
-  const text = buildResumeContext(db, {
-    sessionId: 'new',
-    isInheritance: true,
-  });
+  const text = buildResumeContext(db, { sessionId: 'new', isInheritance: true });
 
   assert.ok(text);
-
-  const anchorLine = text
-    .split('\n')
-    .find((l) => l.startsWith('**直前のアシスタント**'));
+  const anchorLine = text.split('\n').find((l) => l.startsWith('**直前のアシスタント**'));
   assert.ok(anchorLine, '直前のアシスタント anchor line should be present');
-  // Anchor must be truncated with ellipsis (originally 1200 chars > 600 cap).
-  assert.ok(anchorLine.endsWith(' …'), 'long anchor body must end with the ellipsis marker');
-  assert.ok(
-    anchorLine.length < longText.length,
-    'anchor line should be shorter than the original body',
-  );
+  assert.ok(!anchorLine.includes('aaaa'), 'anchor must not repeat the body');
+  assert.equal(text.split(longText).length - 1, 1, 'the full body appears exactly once (in L2)');
+});
 
-  // Full body must still appear in the L2 section below.
-  assert.match(text, new RegExp(`\\[assistant\\]: ${longText}`));
+test('budgeted: 現在地 anchor keeps its own (truncated) body when L2 cannot carry the line in full', () => {
+  const db = makeDb();
+  const longText = 'b'.repeat(3000);
+  insertBody(db, { session: 'new', origin: 'old', turn: 1, role: 'assistant', text: longText, createdAt: 1000 });
+
+  const { text, truncatedNewestL2 } = buildBudgetedResumeContext(db, {
+    sessionId: 'new', isInheritance: true, maxChars: 3300,
+  });
+
+  assert.ok(truncatedNewestL2, 'the newest L2 line is cut by the budget');
+  const anchorLine = text.split('\n').find((l) => l.startsWith('**直前のアシスタント**'));
+  assert.ok(anchorLine.endsWith(' …'), 'anchor keeps the 600-char body, so nothing is lost');
+  assert.ok(anchorLine.includes('b'.repeat(600)));
+});
+
+test('budgeted: 現在地 anchor points to L2 when the line fits, and the budget gain is spent on L2', () => {
+  const db = makeDb();
+  for (let t = 1; t <= 25; t += 1) {
+    insertBody(db, { session: 'new', origin: 'old', turn: t, role: 'user', text: `u${t} ${'x'.repeat(300)}`, createdAt: 1000 + t * 10 });
+    insertBody(db, { session: 'new', origin: 'old', turn: t, role: 'assistant', text: `a${t} ${'y'.repeat(300)}`, createdAt: 1000 + t * 10 + 1 });
+  }
+  const { text } = buildBudgetedResumeContext(db, { sessionId: 'new', isInheritance: true });
+  assert.match(text, /\*\*最新ユーザー指示\*\* \[\d\d:\d\d:\d\d\]: （全文は下の「直前の対話」の最後の \[user\] 行）/);
+  assert.equal(text.split('u25 ').length - 1, 1);
+  assert.ok(text.length <= INJECTION_BUDGET_CHARS);
 });
 
 test('buildResumeContext: 現在地 anchor is omitted for non-inheritance sessions', () => {
@@ -306,7 +316,8 @@ test('buildResumeContext: 現在地 anchor handles a single-role recent window',
 
   assert.ok(text);
   assert.ok(text.includes('### 現在地 (直前のやりとり)'));
-  assert.match(text, /\*\*最新ユーザー指示\*\* \[\d\d:\d\d:\d\d\]: lone user message/);
+  assert.match(text, /\*\*最新ユーザー指示\*\* \[\d\d:\d\d:\d\d\]: （全文は下の「直前の対話」の最後の \[user\] 行）/);
+  assert.equal(text.split('lone user message').length - 1, 1);
   assert.ok(
     !text.includes('**直前のアシスタント**'),
     'no assistant body present → no 直前のアシスタント line',
