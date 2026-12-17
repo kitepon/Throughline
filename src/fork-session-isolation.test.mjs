@@ -1,3 +1,4 @@
+import './test-env.mjs'; // keeps a direct `node --test` off the seat's live data roots (ADR 0078 follow-up)
 // Read-only fork isolation (docs/architecture/fork-session-isolation.md).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
