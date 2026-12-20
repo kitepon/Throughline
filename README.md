@@ -18,83 +18,39 @@
 
 Built and maintained by [Quo](https://x.com/QLyun35332) at [kitepon.dev](https://kitepon.dev/en).
 
-## Codex Desktopの自動継続
+## Automatic continuation (Codex Desktop and Claude Code)
+
+Automatic continuation replaces the host's own auto-compaction. Before compaction runs, Throughline stops the old turn, starts a successor conversation in the same project with the memory injected, and sends one continuation instruction. It is **off by default**; the commands below enable, inspect and disable it per host. The full behavior, constraints and ADR links are in [README.ja.md](README.ja.md#codex-desktopの自動継続) (Japanese) and in the [ADRs](docs/adr/).
 
 ```bash
+# Codex Desktop (default host)
 throughline auto-handoff enable --project /absolute/project/path
 throughline auto-handoff status --json
 throughline auto-handoff disable
-```
 
-既定では無効です。`enable`は必要な`PreCompact(auto)`フックを登録し、そのフックの承認と有効状態を公式APIで確認します。`--project`を省略すると全projectを対象にします。macOS・Windows・LinuxのCodex Desktopで実機確認済みです（Windowsは0.16.6から、Linuxは0.16.7から）。Codex Desktopに同梱のCodexが0.162以上の時は、0.16.7以上が要ります。VS Code・CLIの自動継続は未検証です。
-
-自動圧縮の開始前に旧ターンを停止し、同じprojectの新しいタスクへ記憶を注入して表示します。新しいタスクには、前任のタスクの題から`<project名>｜<作業の概要>（自動引き継ぎ）`の名前を付けます。後継が作業を続けたのを確かめた後、旧タスクの名前の頭へ`【引き継ぎ済み】`を付けます（0.16.10から。それより前の版が引き継いだ分は`throughline auto-handoff mark-sources`で付け直せます。名前の無い後継にも名前が付きます。`--dry-run`で、付ける名前だけを先に見られます）。一覧で、印の無い1本が今の続きです。元のモデル・推論強度・権限・モードなどが表示後も一致することを確認してから、継続指示を一度だけ送ります。後継でその入力と作業の進捗を観測して完了とします。手動`/compact`は発火対象に含めません。0.16.45以降、停止前の確認で実行中のCodexゴール（`/goal`）を検出した場合は、新しい会話への切替を見送ります。元の会話・ゴールを止めず、Codexの通常処理とThroughlineの記録を続けます。警告の理由は`handoff_active_goal_conditional_resume_unavailable`です。停止済みのゴールは停止したまま後継へ運びます。ゴールの読取に失敗した場合も、停止前に失敗を明示して元の会話を継続します。これは実行中のゴールの自動切替を制限する暫定対応です（[停止前の判断と制約](docs/adr/0070-codex-memory-preparation-before-source-stop.md)）。
-
-0.16.39から、要約の準備が済んだことを確認してから旧ターンの停止を許可します。要約backendの混雑・通信失敗、worker起動失敗、20秒以内に準備できない場合は、引き継ぎ失敗を警告し、旧ターンやゴールを停止しません。この場合、Codex自身の圧縮と元の会話の処理を継続します。引き継ぎ成功とは記録せず、別モデルへの切替もしません。遅れたworkerは後継を起動しません。停止後の作成・設定確認・配送で起きる失敗や結果不明は、従来どおり固定理由を残し、重複実行を防ぐため自動で旧タスクを起こしません。
-
-記憶は引き継ぎ全体の直近20ターンをL2全文、それより古いターンをL1で渡します。元のユーザー依頼と中断地点を保持し、tool結果とThinkingは注入しません。本文内の`auto-handoff detail`コマンドで、凍結したL2/L3を引き継ぎID・origin・turnから取得できます。A→B→Cの連続引き継ぎでも祖先の詳細を取得できます。
-
-設定不一致、実行中の子agentや既知のnativeコマンドでは固定理由を残して停止します。手動の引き継ぎなど、前任をさかのぼれない記憶を受け取ったタスクは、受け取った記憶をそのまま後継へ渡して引き継ぎます（0.16.13から。それより前の版は、ここで引き継ぎを止めていました）。旧タスクの順番待ちに残っている入力（まだ送られていない物）は、後継が作業を続けた後に、順番を保って後継の順番待ちへ運びます（0.16.12から。それより前の版は、ここで引き継ぎを止めていました）。失敗時はローカルの説明ページを開きます。新タスクだけで容量が尽きる場合も、新タスクを増やし続けません。結果不明の指示は自動で再送しません。
-
-```bash
-throughline auto-handoff status --operation <handoff-id> --json
-throughline auto-handoff resume --operation <handoff-id> --json
-```
-
-あるタスクの今の続きは、次の命令で引けます（読むだけ。ほかの道具が、旧タスクあての連絡を今の続きへ渡す時に使います）。
-
-```bash
-throughline auto-handoff successor --thread <codex-thread-id> --json
-```
-
-`current_thread_id`が今の続きです（後継が無ければ渡したID自身）。`pending.in_flight`がtrueの間は、引き継ぎの途中です。
-停止前の準備失敗で元の会話が継続する場合、または後継作成前の失敗後に元の会話で実作業を再開した場合は、
-古い失敗を`pending`に返しません。履歴は`status`に残ります。作成・注入の結果不明、既知の後継、
-元記録を確認できない失敗は引き続き返します（[ADR 0072](docs/adr/0072-codex-active-source-after-failed-handoff.md)）。
-準備失敗時は、警告に示す本人の元の会話で続けてください。要求の照合自体が失敗した場合も、
-既存の作用や担当の移転が無いと確認できれば元の会話を継続します。
-既存の後継・実行中の引き継ぎ・結果不明や状態の読取不能は保護を維持します。内部の子作業は担当が管理します。
-
-原因を解消した後の`resume`は同じ引き継ぎと既知の後継を再利用します。配送後の結果不明は実際の入力・開始を観測した場合だけ回復し、作成結果が不明な後継は再作成しません。従来の手動`$throughline`とcurrent-thread実験の設定は独立しています。
-
-[実測と検証範囲](https://github.com/kitepon/Throughline/blob/main/evidence/2026-10-03-codex-auto-continuation.md)、[Windowsの実測](https://github.com/kitepon/Throughline/blob/main/evidence/2026-10-08-windows-codex-auto-handoff.md)、[Linuxの実測](https://github.com/kitepon/Throughline/blob/main/evidence/2026-10-08-linux-codex-auto-handoff.md)を参照してください。
-
-## Claude Codeの自動継続
-
-```bash
+# Claude Code
 throughline auto-handoff enable --host claude --project /absolute/project/path
 throughline auto-handoff status --host claude --json
 throughline auto-handoff disable --host claude
 ```
 
-既定では無効です。`enable`は必要な`PreCompact`・`PreToolUse`・`Stop`のフックを登録し、`disable`が外します。`--project`を省略すると全projectを対象にします。Codexの設定とは別で、互いに影響しません。
-
-自動圧縮を置き換えます。圧縮が走る前に旧い会話を止め、記憶を持った新しい会話で作業を続けます（[ADR 0033](docs/adr/0033-claude-auto-handoff-new-session.md)）。
-
-1. 自動圧縮の直前に、圧縮を止めて、引き継ぎを予約します。
-2. 旧い会話の次の道具を保留し、後継の起動と受領を待ちます。受領後に旧い応答を止めます。起動失敗なら最初の道具から通し、元の応答を継続します（[ADR 0068](docs/adr/0068-claude-waits-before-stopping-source.md)）。
-3. 同じprojectに、継続の指示を最初の指示として付けた新しいClaudeの会話を裏で立てます。Windowsは共有の背景サービスを使わず、非表示の端末で直接起動します。Linux/macOSは`claude --bg`を使います（[ADR 0069](docs/adr/0069-windows-claude-owned-terminal-launch.md)）。会話の名前は、前任の会話の題から`<project名>｜<作業の概要>（自動引き継ぎ）`にします。モデル・推論強度・権限は旧い会話から引き継ぎます。
-4. 最初の指示を受け取った時に、止めた時点の依頼、そのターンでここまでにしたこと（発言と道具の呼び出し）、実行されなかった道具、直近の会話の原文を注入します（上限9,500字）。止めたターンの道具の入出力は、後継が`throughline detail`で取り出せます。
-
-続きは裏の会話で動きます。`claude agents`の一覧で確認できます。Windowsではリモートコントロールの接続先を使います。Linux/macOSでは`claude attach <id>`で開けます。Claude Desktopから始まった会話や、CLI起点でも既にRemote Controlで表示中の会話は、後継にも表示接続を引き継ぎます。macOS/Linuxでは実モデル応答と接続登録を確認してから引き継ぎ成功とし、登録済みURLを案内します（[ADR 0048](docs/adr/0048-claude-desktop-origin-successor-has-remote-control.md)）。Desktopへの自動移動は既定で無効です。移動のために背景実行を止めると、リモートコントロールの接続と実行中の命令も切れるためです（[ADR 0051](docs/adr/0051-claude-successor-desktop-move-is-opt-in.md)）。`THROUGHLINE_AUTO_HANDOFF_OPEN=origin`を明示した時だけ、Desktopから始まった後継がターンを終えた後にDesktopへ移ります。`desktop`は出どころに関係なく移し、`off`は移しません。macOSとWindowsだけが対象です（[ADR 0043](docs/adr/0043-claude-successor-opens-in-desktop.md)）。手動`/compact`、subagentの中の圧縮、`claude -p`などscriptから起動した会話は自動継続の対象に含めません。
+- **Scope:** omit `--project` to cover every project. Codex and Claude settings are independent. Manual `/compact`, compaction inside a subagent and `claude -p` script runs are never continued automatically.
+- **Codex Desktop:** `enable` registers the `PreCompact(auto)` hook and checks its approval through the official API. Verified on real macOS, Windows (from 0.16.6) and Linux (from 0.16.7) Codex Desktop; VS Code and CLI are unverified. A bundled Codex 0.162 or newer needs Throughline 0.16.7 or newer.
+- **Claude Code:** `enable` registers the `PreCompact`, `PreToolUse` and `Stop` hooks (`disable` removes them). Each tool call and each turn end runs one extra hook, which returns immediately in non-successor conversations. Linux and macOS use `claude --bg`; Windows starts a hidden terminal directly.
+- **Memory handed over:** the latest 20 turns as L2 full text, older turns as L1. Tool results and thinking are not injected; `auto-handoff detail` returns the frozen L2/L3 by handoff ID, origin and turn, also across A→B→C chains.
+- **Safe failure:** if the summary is not ready within 20 seconds, or a worker fails to start, Throughline warns and leaves the old turn, goal and compaction untouched; it does not record a successful handoff. After the old turn is stopped, failures and unknown results keep a fixed reason code and never resend the instruction automatically. A running Codex goal (`/goal`) defers the switch (`handoff_active_goal_conditional_resume_unavailable`; [ADR 0070](docs/adr/0070-codex-memory-preparation-before-source-stop.md)). A failure opens a local explanation page.
+- **Old conversations:** input that reaches a handed-off Claude conversation is blocked and forwarded to the successor ([ADR 0062](docs/adr/0062-claude-handed-off-conversation-blocks-input.md), [ADR 0063](docs/adr/0063-claude-handed-off-input-is-forwarded-to-successor.md)). Moving the successor into Claude Desktop is opt-in via `THROUGHLINE_AUTO_HANDOFF_OPEN=origin|desktop|off` ([ADR 0051](docs/adr/0051-claude-successor-desktop-move-is-opt-in.md)).
 
 ```bash
-throughline auto-handoff status --host claude --operation <handoff-id> --json
-```
-
-ある会話の今の続きは、次の命令で引けます（読むだけ。ほかの道具が、旧い会話あての連絡を今の続きへ渡す時に使います）。
-
-```bash
+throughline auto-handoff status --operation <handoff-id> --json
+throughline auto-handoff resume --operation <handoff-id> --json   # Codex; same handoff and known successor are reused
+throughline auto-handoff successor --thread <codex-thread-id> --json                 # read-only: current continuation
 throughline auto-handoff successor --host claude --thread <claude-session-id> --json
 ```
 
-`current_session_id`が今の続きです（後継が無ければ渡したID自身）。`pending.state`が`requested`の間は、引き継ぎを予約しただけで、会話はまだ止まっていません。後継は、最初の指示が運ぶ引き継ぎIDで前任を決めます（[ADR 0053](docs/adr/0053-claude-successor-finds-predecessor-by-handoff-id.md)）。同じprojectに会話が何本あっても、前任の記憶は後継だけに入ります。
+`current_thread_id` (Codex) or `current_session_id` (Claude) is the current continuation, or the given ID itself when there is no successor. While `pending.in_flight` is true (Claude: `pending.state` is `requested`) a handoff is in progress.
 
-後継の立ち上げに失敗し、後継も受領も無い時は、失敗を明示して旧い会話の作業と圧縮を通します。同じ失敗で再停止・再起動せず、保存済みの内容と失敗の記録を保持します（[ADR 0067](docs/adr/0067-claude-failed-handoff-releases-source.md)）。後継や受領が存在する時と、配送の結果が不明な時は二重実行を防ぐため旧い会話を止め、指示を再送しません。圧縮を止めた後にモデルが道具を呼ばずにターンを終えた時は、後継を立てず、引き継ぎ要求を取り下げます。そのターンは通常のStopで保存されます。
-
-引き継いだ後の旧い会話へ入力が届いた時は、モデルを動かさずに止めて、後継の会話へ届けます（[ADR 0062](docs/adr/0062-claude-handed-off-conversation-blocks-input.md)、[ADR 0063](docs/adr/0063-claude-handed-off-input-is-forwarded-to-successor.md)）。旧い会話へ打った文と、旧い会話が裏で起こした作業の完了通知が対象です。打った人には「届いた入力は、後継の会話へ渡しました」と後継を開く命令が返ります。手すきの後継はすぐ動き、作業中の後継は次の道具の前に読みます。後継が止まっている時（`claude stop`・Claude Codeの片付け）は、旧い会話へ人が打った文の時だけ、後継を起こしてその文を最初の入力として渡します（[ADR 0064](docs/adr/0064-claude-stopped-successor-is-woken-by-human-input.md)）。止まっていると確かめられない時と、完了通知の時は起こさず、後継を開いて何か入力した時に届きます。後継の画面では、運ばれた入力は利用者の発言の形ではなく、フックからの通知か文脈の形で出ます。届くまでの間、入力の本文は`~/.throughline/claude-auto-handoff/inbox/`に置かれます（本人だけが読める権限。届けたら消します）。
-
-有効にした端末では、Claudeの道具の呼び出しのたびに`PreToolUse`フックが1回、番の終わりのたびに`Stop`フックが1回多く走ります（後継でない会話では、すぐ終わります）。Linux・macOS・Windowsの端末から始めた会話と、macOSのClaude Desktopの画面から始めた会話を実機確認済みです。Desktopでは、移動済みの会話の最初の後継への記憶注入と、最初からフォルダを選んだ会話の連続継承・作業完了を確認しました。[実測と検証範囲](https://github.com/kitepon/Throughline/blob/main/evidence/2026-10-05-claude-auto-handoff.md)を参照してください。
+Evidence and verification scope: [Codex](https://github.com/kitepon/Throughline/blob/main/evidence/2026-10-03-codex-auto-continuation.md), [Windows](https://github.com/kitepon/Throughline/blob/main/evidence/2026-10-08-windows-codex-auto-handoff.md), [Linux](https://github.com/kitepon/Throughline/blob/main/evidence/2026-10-08-linux-codex-auto-handoff.md), [Claude Code](https://github.com/kitepon/Throughline/blob/main/evidence/2026-10-05-claude-auto-handoff.md).
 
 ## Ownership boundary
 
@@ -160,7 +116,7 @@ DB handoff memory as a developer item, and opens that thread in the selected
 host; ask explicitly for current-thread rollback diagnostics when you want the
 guarded `trim --execute --host codex` surface.
 
-フック登録後の承認とWindowsでの起動条件は、[Codexの診断と復旧](#codex-windows)を参照。
+For hook approval after registration and the Windows launch conditions, see [Codex diagnosis and recovery](#codex-windows).
 
 </details>
 
@@ -721,10 +677,10 @@ opens the new task in Codex Desktop when invoked there, while preserving the
 existing VS Code and CLI routes. The result reports both the requested and
 resolved host. The installed `$throughline` skill passes the current Codex
 surface explicitly so a persistent shell or PTY cannot redirect the handoff.
-WindowsのDesktop引き継ぎは、稼働中のCodex Desktopが使う実行ファイルを選びます。
-PATH上の別バージョンによる設定読取りエラーを避け、選んだ実行元を結果へ表示します。
-Desktopを起動してから実行してください。実行ファイルが見つからない場合や、異なる実行ファイルの
-Desktopが複数稼働している場合は理由を出して停止します。明示した`--codex-app-server-bin`は優先します。
+On Windows, the Desktop handoff selects the executable used by the running Codex Desktop.
+This avoids config read errors from a different version on PATH, and the result shows the chosen executable.
+Start Desktop first. If no executable is found, or Desktops running different executables are found,
+it stops with a reason. An explicit `--codex-app-server-bin` takes priority.
 The
 individual commands remain available: validate the fresh-thread handoff with
 `throughline codex-handoff-smoke --session codex:<thread-id>`, optionally audit
@@ -903,7 +859,7 @@ entry to the `tasks` array yourself:
 
 ## Commands
 
-公開版は冒頭のnpmバッジ、開発中の版は `package.json`、版ごとの変更は [CHANGELOG.md](CHANGELOG.md) を参照。Throughline supports Claude Code, Codex,
+The published version is shown by the npm badge at the top, the development version is in `package.json`, and per-version changes are in [CHANGELOG.md](CHANGELOG.md).Throughline supports Claude Code, Codex,
 Grok, Cursor, and Antigravity CLI as documented above. The versioned, read-only
 `handoff-context` boundary opens only an existing database and leaves baton
 state, session ownership, and memory rows unchanged. Factory diagnostics,
@@ -1385,7 +1341,7 @@ optional `node-pty` for the Windows Claude terminal. Versions are defined in
     └── <session_id>.json     Per-session activity state for the monitor
 ```
 
-Schema（正本: `src/db.mjs`の`CURRENT_VERSION`）:
+Schema (canonical: `CURRENT_VERSION` in `src/db.mjs`):
 
 - `sessions` — one row per `session_id`, with `project_path` and `merged_into`
 - `skeletons` — L1 one-liners, keyed by `(session_id, origin_session_id, turn, role)`
@@ -1446,21 +1402,13 @@ See [`src/haiku-summarizer.mjs`](src/haiku-summarizer.mjs) for the implementatio
 
 <a id="codex-windows"></a>
 
-### Codexの診断と復旧（Windowsを含む）
+### Codex diagnosis and recovery (including Windows)
 
-Windowsでnpm版Codexを使う場合、`codex` とPowerShell 7の `pwsh.exe` がPATHに必要。
-Throughlineはnpmが生成したPowerShell起動ファイルを使い、引数と標準入出力を
-UTF-8で渡す。macOS/Linuxの起動方法は変わらない。
+On Windows with the npm build of Codex, `codex` and PowerShell 7's `pwsh.exe` must be on PATH. Throughline uses the PowerShell launcher generated by npm and passes arguments and standard I/O as UTF-8. macOS and Linux launch the same way as before.
 
-引き継ぐ記録が見つからない場合は、対象プロジェクトで `throughline doctor --codex` を実行する。
-登録済みでも未承認のフックは動作しないため、Codexのフック承認画面で利用者が承認する。
-Throughlineのinstallや更新は、その承認を代行しない。
+If no record to inherit is found, run `throughline doctor --codex` in the target project. A hook that is registered but not approved does not run, so approve it on Codex's hook approval screen yourself; Throughline's install and update never approve it for you.
 
-旧版を使っている場合は、[更新手順](docs/04_public_release_plan.md#製品単独運用)で更新する。
-未承認期間の既存ログを回収する必要がある場合は、対象IDを確定して
-`throughline codex-capture --codex-thread-id <id> --json` を実行する。
-その後、通常のターン終了で記録が増えることを確認する。一度の手動回収を
-自動記録の復旧とは扱わない。現在のタスクへのrollbackや注入は復旧手順に含めない。
+On an old version, update with the [update procedure](docs/04_public_release_plan.md#製品単独運用). To recover logs from the unapproved period, fix the target ID and run `throughline codex-capture --codex-thread-id <id> --json`, then confirm that normal turn ends add records. One manual capture is not treated as recovery of automatic recording, and rolling back or injecting into the current task is not part of the recovery.
 
 ### Claude Code Desktop `/clear`
 

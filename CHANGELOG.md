@@ -10,6 +10,15 @@ shipped to npm but were not individually tagged on GitHub.
 
 ## [Unreleased]
 
+## [0.24.2] - 2026-12-21
+
+### Changed
+
+- `aiterm-steer-delivery` 0.1.13 -> 0.6.0. The six imported functions are unchanged (`withCodexReceiver`, `platformDesktopFinder`, `realCodexHome`, `readRuntimeProcesses`, `verifyCodexParent`, `submitCodexParentAnswer`); full suite 1248 pass / 0 fail.
+- `README.md` is English only: the Codex Desktop / Claude Code automatic-continuation sections are a short English summary that points to `README.ja.md`, and the Windows diagnosis section is translated.
+- The local auto-handoff failure page declares `lang="ja"`.
+- Removed the one-off review ledger `docs/architecture/unread-ledger.md`, `file-inventory.json` and the work-in-progress note in `current-continuation.md`.
+
 ## [0.24.1] - 2026-12-17
 
 ### Changed
@@ -3059,7 +3068,8 @@ two attempts, instrument first instead of patching again.
 
 ---
 
-[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.24.1...HEAD
+[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.24.2...HEAD
+[0.24.2]: https://github.com/kitepon/Throughline/compare/v0.24.1...v0.24.2
 [0.24.1]: https://github.com/kitepon/Throughline/compare/v0.24.0...v0.24.1
 [0.24.0]: https://github.com/kitepon/Throughline/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/kitepon/Throughline/compare/v0.22.1...v0.23.0
