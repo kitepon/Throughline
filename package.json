@@ -1,6 +1,6 @@
 {
   "name": "throughline",
-  "version": "0.24.1",
+  "version": "0.24.2",
   "type": "module",
   "description": "Persistent memory hooks for Claude Code, Codex, Grok, Cursor, and Antigravity CLI",
   "keywords": [
@@ -56,7 +56,7 @@
     "unified": "^11.0.5"
   },
   "dependencies": {
-    "aiterm-steer-delivery": "0.1.13"
+    "aiterm-steer-delivery": "0.6.0"
   },
   "optionalDependencies": {
     "node-pty": "1.1.0"

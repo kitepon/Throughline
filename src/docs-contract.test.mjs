@@ -70,7 +70,7 @@ test('現行文書は版の正本を参照し、変更履歴は候補版と一�
   ];
   for (const source of currentSources) {
     assert.match(source, /`package\.json`/);
-    assert.match(source, /公開版はnpm|公開版は冒頭のnpm/);
+    assert.match(source, /公開版はnpm|公開版は冒頭のnpm|The published version is shown by the npm badge/);
   }
 
   const changelog = readFileSync(new URL('../CHANGELOG.md', import.meta.url), 'utf8');

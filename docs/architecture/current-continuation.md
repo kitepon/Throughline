@@ -140,8 +140,6 @@ flowchart TD
 | [title](../../src/auto-handoff-title.mjs):composeAutoHandoffTitle/markHandedOffTitle/autoHandoffSummaryOf / [hook log](../../src/hook-failure-log.mjs):logHookFailure | 名前はAIを呼ばず既titleから生成。詳細エラーは端末内log、固定runtime aggregateと分離 | unicode/制御文字/引用/重複印を保持。log本文を公開runtime診断へ流さない |
 | [Codex手動projection](../../src/codex-handoff.mjs):renderCodexActiveWorkContext/renderCodexNewThreadHandoff/toCodexDeveloperMessageItem/toThroughlineHandoffBlock | 既handoff recordをtext/developer item/versioned JSONへ投影。自動継続memoryとは別表現で、任意memo/thinking/L1/L2とL3参照を扱う | record生成とCLIは[復元詳細](current-projections.md)へ。下流manual起動/trim本体は[手動詳細](current-manual-continuation.md)へ。全caller閉包は未完。maxDetailRefsは互換検証を残し、描画では使わない。生成はhostへの配送・読了を意味しない |
 
-本文確認済みtestはtitle、Claude forward、OSのterminal/runtime/URL/PTY/Windows package/portable spawnに加え、claude-auto-handoff本体の全1912行。全て未実行。Codex自動継続本体の大きなtest・hook統合fixture・外部consumer閉包は未読/未完のまま。install設定/skillの確認は運用詳細へ接続する。構造上の整理候補はconfig/atomic writerの類似、各orchestrator内の複数責任、既存helperとの接続であり、採否・代替案はAstraで設計する。
-
 ### 自動継続の保持根拠と未検証境界
 
 [claude-auto-handoff.test](../../src/claude-auto-handoff.test.mjs)はrequest/stop/worker/受領/今の後継/旧入力redirect/Desktop移動/Windows端末を、仮transcript・private file・in-memory DB・注入したspawn/terminal/pty/workerで確認する。CLI統合caseもtemporary homeと即失敗するfake Claudeを用いる。本文を読んだだけであり、今回の実harness受入ではない。

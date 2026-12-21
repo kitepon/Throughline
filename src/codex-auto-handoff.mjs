@@ -855,7 +855,7 @@ export function renderAutoHandoffFailure(operation) {
   const escape = text => String(text).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const canResume = operation.state === 'failed' && !operation.mutation_stage &&
     operation.runtime?.sourceStopGate?.authorized !== false && operation.error_code !== 'handoff_source_advanced';
-  return `<!doctype html><meta charset="utf-8"><title>Throughline 引き継ぎ失敗</title>
+  return `<!doctype html><html lang="ja"><meta charset="utf-8"><title>Throughline 引き継ぎ失敗</title>
 <style>body{font:18px system-ui;max-width:800px;margin:64px auto;padding:24px;color:#20252b;background:#f6f7f9}code{word-break:break-all}</style>
 <h1>自動継続を完了できませんでした</h1><p>引き継ぎは下記の工程で止まっています。タスクと記録を確認してください。</p>
 <p><a href="codex://threads/${escape(operation.source_thread_id)}">同じ担当の元の会話を開く</a>${operation.target_thread_id ? ` / <a href="codex://threads/${escape(operation.target_thread_id)}">保存された後継の会話を開く</a>` : ''}</p>

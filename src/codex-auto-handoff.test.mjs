@@ -1317,6 +1317,7 @@ test('失敗画面は本人の会話を示し、停止未許可・元前進・�
   const resumable = renderAutoHandoffFailure({ ...operation, target_thread_id: 'target' });
   assert.ok(resumable.includes('href="codex://threads/target"'));
   assert.ok(resumable.includes('auto-handoff resume --operation request'));
+  assert.ok(resumable.startsWith('<!doctype html><html lang="ja">'));
 });
 
 test('本物のPreCompact CLI入口も、要求の照合例外だけでは親を止めず、不明な作用と既存後継は保護する', async () => withDb(async (db, home) => {
