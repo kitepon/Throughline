@@ -56,7 +56,10 @@ export function estimateCodexUsageFromRollout(rolloutPath, parsedRollout = null)
 
 /** parsedRollout is the parseCodexRolloutFile result of the same file; with it the rollout is not read again. */
 export function buildCodexMonitorUsage(rolloutPath, parsedRollout = null) {
-  if (parsedRollout) return parsedRollout.latestUsage ?? estimateCodexUsageFromRollout(rolloutPath, parsedRollout);
+  // A tail-only parse holds just the new rows, so its text cannot stand in for the whole rollout.
+  if (parsedRollout && !(parsedRollout.tailOnly && !parsedRollout.latestUsage)) {
+    return parsedRollout.latestUsage ?? estimateCodexUsageFromRollout(rolloutPath, parsedRollout);
+  }
   return readLatestCodexUsage(rolloutPath) ?? estimateCodexUsageFromRollout(rolloutPath);
 }
 

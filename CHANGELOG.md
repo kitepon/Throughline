@@ -14,6 +14,7 @@ shipped to npm but were not individually tagged on GitHub.
 
 ### Changed
 
+- Codex `PostToolUse`/`UserPromptSubmit` capture resumes from a persisted quiescent-boundary cursor (table `codex_capture_cursor`, ADR 0080): only the appended rollout bytes are parsed and only the changed tail of `bodies`/`details` is compared, so the cost no longer grows with the rollout size. Any mismatch, rollback or missing cursor takes the full path.
 - `aiterm-steer-delivery` 0.1.13 -> 0.6.0. The six imported functions are unchanged (`withCodexReceiver`, `platformDesktopFinder`, `realCodexHome`, `readRuntimeProcesses`, `verifyCodexParent`, `submitCodexParentAnswer`); full suite 1248 pass / 0 fail.
 - `README.md` is English only: the Codex Desktop / Claude Code automatic-continuation sections are a short English summary that points to `README.ja.md`, and the Windows diagnosis section is translated.
 - The local auto-handoff failure page declares `lang="ja"`.
