@@ -38,6 +38,7 @@ import { existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { recordRuntimeErrorBestEffort } from './runtime-error-store.mjs';
 import { logHookFailure } from './hook-failure-log.mjs';
+import { readEnvSwitch } from './env-switch.mjs';
 import { CLAUDE_HOST, hostAdapterForSessionId, hostOfSessionId, NON_CLAUDE_SESSION_PREFIXES, parseHookPayload } from './hosts/index.mjs';
 import { executeFirstPromptHandoff } from './handoff-executor.mjs';
 import { mainSessionFilter, markForkSessionFromEnv } from './session-kind.mjs';
@@ -45,7 +46,7 @@ import { mainSessionFilter, markForkSessionFromEnv } from './session-kind.mjs';
 const ENV_DISABLE_AUTO_HANDOFF = 'THROUGHLINE_DISABLE_AUTO_HANDOFF';
 
 function isAutoHandoffDisabled(env) {
-  return env[ENV_DISABLE_AUTO_HANDOFF] === '1';
+  return readEnvSwitch(env, ENV_DISABLE_AUTO_HANDOFF, ['0', '1']) === '1';
 }
 
 /**

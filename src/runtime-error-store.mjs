@@ -70,6 +70,12 @@ const DEFINITIONS = Object.freeze({
     severity: 'warn',
     template: 'Throughline Claude Stop hook (forward wait) processing failed',
   }),
+  // Antigravity CLI の Stop hook が失敗した。会話は止まらない（hook は exit 1 で終わる）。
+  HOOK_ANTIGRAVITY_FAILED: Object.freeze({
+    component: 'antigravity_stop_hook',
+    severity: 'warn',
+    template: 'Throughline Antigravity Stop hook processing failed',
+  }),
   HOOK_CODEX_FAILED: Object.freeze({
     component: 'codex_hook',
     severity: 'high',

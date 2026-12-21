@@ -131,6 +131,7 @@ function summarizeWithHaiku(l2Text, prompt, env) {
   // 隔離 cwd を準備（project-local .claude/settings.json が見えない場所）
   ensureWorkdir();
 
+  let reason = 'spawn_error'; // bounded token, never prompt or L2 text
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     try {
       const result = spawnPortableSync('claude', ['-p', '--model', MODEL, prompt], {
@@ -146,13 +147,16 @@ function summarizeWithHaiku(l2Text, prompt, env) {
         if (summary) return { summary, fromFallback: false, source: 'haiku' };
       }
       // status != 0 や空出力は失敗とみなしてリトライ
+      reason = result.error?.code === 'ETIMEDOUT' || result.signal ? 'timeout' : result.error ? 'spawn_error'
+        : result.status === 0 ? 'empty_output' : `exit_${result.status}`;
     } catch {
       // spawn 失敗 (ENOENT 等) もリトライ
+      reason = 'spawn_error';
     }
   }
 
   // 全リトライ失敗 → L2 全文をそのまま L1 に（情報欠損ゼロ）
-  return { summary: l2Text, fromFallback: true, source: 'raw_l2' };
+  return { summary: l2Text, fromFallback: true, source: 'raw_l2', haikuReason: reason };
 }
 
 function summarizeWithCodexCli(l2Text, { projectPath, env, ratio }) {
@@ -170,7 +174,7 @@ function summarizeWithCodexCli(l2Text, { projectPath, env, ratio }) {
     throw err;
   }
 
-  const command = env.THROUGHLINE_CODEX_CLI_BIN ?? 'codex';
+  const command = env.THROUGHLINE_CODEX_CLI_BIN?.trim() || 'codex';
   const prompt = buildCodexPrompt(l2Text, ratio);
   const childEnv = { ...env, [CODEX_SUMMARIZER_GUARD_ENV]: '1' };
   // モデル・effort は明示指定する。--ignore-user-config は isolation のために

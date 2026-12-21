@@ -3,7 +3,7 @@ import { runCodexHostPrimitiveAudit } from '../codex-host-primitive-audit.mjs';
 function parseArgs(args) {
   const out = {
     json: false,
-    command: process.env.THROUGHLINE_CODEX_APP_SERVER_BIN ?? 'codex',
+    command: process.env.THROUGHLINE_CODEX_APP_SERVER_BIN?.trim() || 'codex',
     schemaDir: null,
     keepGeneratedSchema: false,
   };

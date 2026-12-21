@@ -47,6 +47,7 @@ import { composeAutoHandoffTitle } from './auto-handoff-title.mjs';
 import { forkIdentityFromEnv } from './session-kind.mjs';
 import { acquireClaudeWakeClaim, claudeForwardKind, claudeForwardWaiterAlive, enqueueClaudeForward, ensureClaudeForwardInbox, holdClaudeForward, logClaudeForward, readClaudeForwardStatus, removeStaleClaudeForwards } from './claude-forward.mjs';
 import { dataRoot } from './storage-roots.mjs';
+import { readEnvSwitch } from './env-switch.mjs';
 
 export const CLAUDE_AUTO_HANDOFF_SCHEMA = 'throughline.claude-auto-handoff.v2';
 const CLI_PATH = resolve(dirname(fileURLToPath(import.meta.url)), '../bin/throughline.mjs');
@@ -318,8 +319,7 @@ function readLatestEntrypoint(transcriptPath) {
  * `THROUGHLINE_AUTO_HANDOFF_OPEN` が `origin`（Desktop から始まった会話の後継だけ）か `desktop`（出どころに関係なく）の時だけ移す。
  */
 function desktopOpenMode(env) {
-  const mode = env[OPEN_OVERRIDE_ENV];
-  return mode === 'origin' || mode === 'desktop' ? mode : 'off';
+  return readEnvSwitch(env, OPEN_OVERRIDE_ENV, ['origin', 'desktop', 'off']) ?? 'off';
 }
 
 /**
@@ -343,8 +343,9 @@ function openInDesktopWanted({ sessionId, transcriptPath, env, dir, platform }) 
  * CLI起点でも、元の会話が既にRemote Controlへ登録されていれば表示接続を引き継ぐ。
  */
 function remoteControlWanted({ sessionId, transcriptPath, env, dir }) {
-  if (env[REMOTE_CONTROL_OVERRIDE_ENV] === 'off') return false;
-  if (env[REMOTE_CONTROL_OVERRIDE_ENV] === 'on') return true;
+  const override = readEnvSwitch(env, REMOTE_CONTROL_OVERRIDE_ENV, ['on', 'off']);
+  if (override === 'off') return false;
+  if (override === 'on') return true;
   if (readClaudeTerminalRemoteControl(sessionId, { env })) return true;
   if (env.CLAUDE_CODE_ENTRYPOINT === DESKTOP_ENTRYPOINT || readLatestEntrypoint(transcriptPath) === DESKTOP_ENTRYPOINT) return true;
   return listClaudeAutoHandoffs({ dir }).some(record => record.successor?.session_id === sessionId && record.remote_control?.wanted);
@@ -915,7 +916,7 @@ export function wakeStoppedClaudeSuccessor({ record, successorSessionId, sourceS
     logClaudeForward({ event: 'wake-skipped', reason, session_id: successorSessionId }, dir);
     return { outcome: 'skipped', reason, ...extra };
   };
-  if (`${env[WAKE_OVERRIDE_ENV] ?? ''}`.trim().toLowerCase() === 'off') return { outcome: 'skipped', reason: 'disabled' };
+  if (readEnvSwitch(env, WAKE_OVERRIDE_ENV, ['on', 'off']) === 'off') return { outcome: 'skipped', reason: 'disabled' };
   if (claudeForwardWaiterAlive(successorSessionId, dir)) return { outcome: 'skipped', reason: 'waiter_alive', running: true };
   if (!claudeWakeTextAllowed(text)) return skip('text_not_allowed');
   // Claude Desktop へ移した後継は、Desktop が開いている。裏で起こすと、同じ会話を2か所で動かす事になる。

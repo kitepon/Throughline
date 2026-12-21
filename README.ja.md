@@ -114,7 +114,7 @@ throughline auto-handoff status --json
 throughline auto-handoff disable
 ```
 
-既定では無効です。`enable`は必要な`PreCompact(auto)`フックを登録し、そのフックの承認と有効状態を公式APIで確認します。`--project`を省略すると全projectを対象にします。macOS・Windows・LinuxのCodex Desktopで実機確認済みです（Windowsは0.16.6から、Linuxは0.16.7から）。Codex Desktopに同梱のCodexが0.162以上の時は、0.16.7以上が要ります。VS Code・CLIの自動継続は未検証です。
+既定では無効です。`enable`は自動継続を有効にし、`PreCompact(auto)`フックの承認と有効状態を公式APIで確認します。このフックは`install`が常に登録し（自動継続の有無にかかわらず同じhook構成。ADR 0074）、無効の間はすぐ戻ります。`--project`を省略すると全projectを対象にします。macOS・Windows・LinuxのCodex Desktopで実機確認済みです（Windowsは0.16.6から、Linuxは0.16.7から）。Codex Desktopに同梱のCodexが0.162以上の時は、0.16.7以上が要ります。VS Code・CLIの自動継続は未検証です。
 
 自動圧縮の開始前に旧ターンを停止し、同じprojectの新しいタスクへ記憶を注入して表示します。新しいタスクには、前任のタスクの題から`<project名>｜<作業の概要>（自動引き継ぎ）`の名前を付けます。後継が作業を続けたのを確かめた後、旧タスクの名前の頭へ`【引き継ぎ済み】`を付けます（0.16.10から。それより前の版が引き継いだ分は`throughline auto-handoff mark-sources`で付け直せます。名前の無い後継にも名前が付きます。`--dry-run`で、付ける名前だけを先に見られます）。一覧で、印の無い1本が今の続きです。元のモデル・推論強度・権限・モードなどが表示後も一致することを確認してから、継続指示を一度だけ送ります。後継でその入力と作業の進捗を観測して完了とします。手動`/compact`は発火対象に含めません。0.16.45以降、停止前の確認で実行中のCodexゴール（`/goal`）を検出した場合は、新しい会話への切替を見送ります。元の会話・ゴールを止めず、Codexの通常処理とThroughlineの記録を続けます。警告の理由は`handoff_active_goal_conditional_resume_unavailable`です。停止済みのゴールは停止したまま後継へ運びます。ゴールの読取に失敗した場合も、停止前に失敗を明示して元の会話を継続します。これは実行中のゴールの自動切替を制限する暫定対応です（[停止前の判断と制約](docs/adr/0070-codex-memory-preparation-before-source-stop.md)）。
 
@@ -444,11 +444,27 @@ Throughline state をまだ書いていない現在セッションも表示で�
 
 ---
 
+## 環境変数
+
+| 変数 | 働き | 受け付ける値 |
+| --- | --- | --- |
+| `THROUGHLINE_HOME` | DB・状態・ログの置き場 | 絶対パスのディレクトリ（既定は`~/.throughline`） |
+| `CLAUDE_CONFIG_DIR` | `install`・`uninstall`・`doctor`・transcript探索が使うClaude Codeの設定ディレクトリ | ディレクトリ（既定は`~/.claude`） |
+| `CODEX_HOME` | `install`・`uninstall`・`doctor`・`harness-entries`・rollout探索が使うCodexのホーム | ディレクトリ（既定は`~/.codex`） |
+| `THROUGHLINE_DISABLE_AUTO_HANDOFF` | Claudeの`/clear`自動経路を止める（明示の`/tl`バトンは使えます） | `1`（止める）・`0`（止めない） |
+| `THROUGHLINE_AUTO_HANDOFF_OPEN` | Claudeの後継をClaude Desktopで開く | `origin`・`desktop`・`off`（既定は`off`） |
+| `THROUGHLINE_AUTO_HANDOFF_REMOTE_CONTROL` | Claudeの後継のリモートコントロールを強制的に入れる／切る | `on`・`off` |
+| `THROUGHLINE_AUTO_HANDOFF_WAKE` | 止まったClaudeの後継を起こさない | `off`・`on`（既定は`on`） |
+| `THROUGHLINE_L1_MODEL`・`THROUGHLINE_L1_EFFORT`・`THROUGHLINE_L1_RATIO` | L1要約のモデル・推論effort・割合（`0 < r <= 1`）。不正な割合はエラー | [ADR 0015](docs/adr/0015-l1-summarizer-model-effort-ratio.md) |
+| `THROUGHLINE_CODEX_CLI_BIN` | L1要約が使うCodex CLI。空なら既定 | パス |
+
+値は前後の空白を無視し、大文字小文字を区別しません。上記以外の値を設定したスイッチは無視され、`~/.throughline/logs/hook-failures.log`とstderrに`ENV_SWITCH_INVALID`として残ります。hookがこれで失敗することはありません。
+
 ## コマンド早見表
 
 | コマンド | 役割 |
 | --- | --- |
-| `throughline install` | hook / Codex UserPromptSubmit・PostToolUse・Stop hook / Codex skill / `~/.grok/hooks/throughline.json` / `~/.cursor/hooks.json` / `~/.gemini/config/hooks.json`（Antigravity CLI）を登録し、VS Code 配下なら現プロジェクトの monitor task も配置 |
+| `throughline install` | hook / Codex UserPromptSubmit・PostToolUse・Stop・PreCompact(auto) hook / Codex skill / `~/.grok/hooks/throughline.json` / `~/.cursor/hooks.json` / `~/.gemini/config/hooks.json`（Antigravity CLI）を登録し、VS Code 配下なら現プロジェクトの monitor task も配置 |
 | `throughline install --project` | 現リポジトリの `.claude/settings.json` だけに hook を登録 |
 | `throughline install --own-files` | slash command と Codex の `$throughline` skill だけを置く。共有の hook ファイルを `throughline harness-entries --json` から自分で書くホスト向け（ADR 0074） |
 | `throughline self-update [--json]` | 公式npm package更新、公開PATHがその新CLI・versionを指すことの確認、製品所有連携の再適用、既存DB migration、公開diagnosticsの確認までを一回で実行 |

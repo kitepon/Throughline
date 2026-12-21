@@ -16,7 +16,7 @@
 import { existsSync, accessSync, readFileSync, constants, readdirSync, statSync } from 'node:fs';
 import { CODEX_HOST } from '../hosts/identity.mjs';
 import { join, dirname } from 'node:path';
-import { homedir } from 'node:os';
+import { claudeConfigDir } from '../host-homes.mjs';
 import { execSync } from 'node:child_process';
 import { getStateDir } from '../state-file.mjs';
 import { readLatestUsage } from '../transcript-usage.mjs';
@@ -811,7 +811,7 @@ export async function run(argv = []) {
   });
 
   // hook 登録確認（グローバルまたはプロジェクトローカル）
-  const globalSettings = join(homedir(), '.claude', 'settings.json');
+  const globalSettings = join(claudeConfigDir(), 'settings.json');
   const localSettings = join(process.cwd(), '.claude', 'settings.json');
   await check('Throughline hook が登録されているか', () => {
     function hasHook(filePath) {
@@ -821,7 +821,7 @@ export async function run(argv = []) {
         (group.hooks ?? []).some(h => h.command?.includes('throughline'))
       );
     }
-    if (hasHook(globalSettings)) return 'グローバル (~/.claude/settings.json)';
+    if (hasHook(globalSettings)) return `グローバル (${globalSettings})`;
     if (hasHook(localSettings)) return 'プロジェクトローカル (.claude/settings.json)';
     throw new Error('登録なし — throughline install を実行してください');
   });

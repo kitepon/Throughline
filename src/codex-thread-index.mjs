@@ -1,12 +1,12 @@
 import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { codexHome as resolveCodexHome } from './host-homes.mjs';
 import { join, resolve, sep } from 'node:path';
 
 const ROLLOUT_RE =
   /^rollout-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2})-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/;
 
 export function defaultCodexHome() {
-  return process.env.CODEX_HOME || join(homedir(), '.codex');
+  return resolveCodexHome();
 }
 
 /**

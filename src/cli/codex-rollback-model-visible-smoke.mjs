@@ -254,7 +254,7 @@ async function runPrepare(parsed) {
       mode: 'codex-rollback-model-visible-smoke',
     });
   }
-  const command = parsed.codexAppServerBin ?? process.env.THROUGHLINE_CODEX_APP_SERVER_BIN ?? 'codex';
+  const command = parsed.codexAppServerBin ?? (process.env.THROUGHLINE_CODEX_APP_SERVER_BIN?.trim() || 'codex');
   const result = await runCodexRollbackModelVisiblePrepare({
     threadId: parsed.codexThreadId,
     cwd: process.cwd(),
@@ -304,7 +304,7 @@ async function runVerify(parsed) {
     };
   }
 
-  const command = parsed.codexAppServerBin ?? process.env.THROUGHLINE_CODEX_APP_SERVER_BIN ?? 'codex';
+  const command = parsed.codexAppServerBin ?? (process.env.THROUGHLINE_CODEX_APP_SERVER_BIN?.trim() || 'codex');
   const result = await runCodexRollbackModelVisibleVerify({
     threadId: parsed.codexThreadId,
     cwd: process.cwd(),

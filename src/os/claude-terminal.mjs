@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join } from 'node:path';
-import { homedir } from 'node:os';
+import { claudeConfigDir } from '../host-homes.mjs';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { loadWindowsTerminalRuntime } from './windows-terminal-runtime.mjs';
@@ -33,7 +33,7 @@ export async function startClaudeTerminal(args, { sessionId, cwd, env, platform 
 
 /** Read only the native registration belonging to this exact successor. */
 export function readClaudeTerminalRemoteControl(sessionId, { env = process.env } = {}) {
-  const directory = join(env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'sessions');
+  const directory = join(claudeConfigDir(env), 'sessions');
   let names;
   try { names = readdirSync(directory); }
   catch (error) { if (error.code === 'ENOENT') return null; throw error; }
