@@ -95,3 +95,16 @@ test('the .ps1 shim command line keeps typographic quotes inside one argument (S
     assert.ok(script.includes(`'it\u2019\u2019s; Write-Host pwned \u2018\u2018x'`), script);
   } finally { rmSync(s.root, { recursive: true, force: true }); }
 });
+
+test('a .ps1 shim receives typographic-quote text as one unchanged argument and runs nothing else (SEC-282, live on Windows)', {
+  skip: process.platform !== 'win32' ? 'needs pwsh.exe on Windows' : undefined,
+}, () => {
+  const s = scratch();
+  try {
+    writeFileSync(join(s.bin, 'echoargs.ps1'), 'foreach ($a in $args) { Write-Output ("[" + $a + "]") }\n');
+    const texts = ["it's fine", 'it\u2019s; Write-Output PWNED', '\u2018a\u2019; Write-Output PWNED \u201Ab\u201B'];
+    const result = spawnPortableSync('echoargs', texts, { env: { ...process.env, PATH: s.bin + delimiter + (process.env.PATH ?? process.env.Path) }, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.stdout.trim().split(/\r?\n/), texts.map((text) => `[${text}]`));
+  } finally { rmSync(s.root, { recursive: true, force: true }); }
+});
