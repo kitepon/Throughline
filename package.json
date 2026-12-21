@@ -58,7 +58,7 @@
     "unified": "^11.0.5"
   },
   "dependencies": {
-    "aiterm-steer-delivery": "0.6.0"
+    "aiterm-steer-delivery": "0.6.1"
   },
   "optionalDependencies": {
     "node-pty": "1.1.0"

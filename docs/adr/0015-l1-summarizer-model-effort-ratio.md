@@ -63,21 +63,19 @@ none/low/medium/high/xhigh）のため none を下端とした。
 3. env で設定可能: `THROUGHLINE_L1_MODEL` / `THROUGHLINE_L1_EFFORT` /
    `THROUGHLINE_L1_RATIO`（割合形式 0 < r ≤ 1）。**不正な RATIO は黙って既定へ
    落とさず explicit error**（フォールバック禁止原則）。
-4. claude-primary の backend 順序を **codex-sidecar → Codex CLI (luna@low) → Haiku →
-   raw L2** にする。各段の失敗理由は結果 (`sidecarReason` / `codexCliReason`) に記録
-   する宣言済み fallback。codex-primary は従来どおり Codex CLI 一本で explicit error。
+4. claude-primary の backend 順序を **Codex CLI (luna@low) → Haiku → raw L2** にする。
+   各段の失敗理由は結果 (`codexCliReason`) に記録する宣言済み fallback。raw L2 に落ちた時は
+   `hook-failures.log` に `L1_SUMMARIZER_RAW_L2` を残す（turn-processor。runtime error store では数えない: ADR 0041）。codex-primary は従来どおり Codex CLI 一本で explicit error。
    （2026-10-04 [ADR 0028](0028-l1-summarizer-backend-failure-code.md)で、この explicit error を runtime error store では
    `L1_SUMMARIZER_BACKEND_FAILED` として数えることにした。hook の終了 code と stderr は変えていない。）
    （実測で Haiku は timeout 完全失敗があり、luna は同等品質・半分以下のレイテンシ・
    失敗ゼロのため、Haiku より先に置く。）
-5. sidecar `summarize-l1` preset のモデルは codex-sidecar（別repo）の所有。本 ADR では
-   変更しない。
-6. docs の「L1 = one-liner」記述は「割合ベース（既定 1/5）」へ修正する。
+5. docs の「L1 = one-liner」記述は「割合ベース（既定 1/5）」へ修正する。
 
 ## Acceptance
 
 - `npm test` 684/685 PASS（1 skip は既存 win32 契約）。
 - 新規テスト: 明示 `-m`/effort 引数、env 上書き、RATIO のプロンプト反映、不正 RATIO の
-  explicit error、claude-primary の sidecar→codex-cli→haiku 梯子。
+  explicit error、claude-primary の codex-cli→haiku 梯子。
 - 評価の生データ: 実測スクリプト・全要約・採点はセッション scratchpad（使い捨て）。
   要旨は本 ADR の表が正本。

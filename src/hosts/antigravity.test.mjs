@@ -1,7 +1,7 @@
 import '../test-env.mjs'; // keeps a direct `node --test` off the seat's live data roots (ADR 0078 follow-up)
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -66,4 +66,18 @@ test('Antigravity Stop saves completed pairs to the public recent-project handof
   assert.match(read().context, /First request/);
   assert.match(read().context, /Second request/);
   assert.match(read().context, /Final second answer/);
+});
+
+test('Antigravity hook failures are logged like the other hosts and never exit 2', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'throughline-agy-fail-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const env = { ...process.env, THROUGHLINE_HOME: join(root, 'memory') };
+  const run = (args, input) => spawnSync(process.execPath, [bin, ...args], { encoding: 'utf8', env, ...(input !== undefined && { input }) });
+  const broken = run(['antigravity-hook', 'stop'], 'not json');
+  assert.equal(broken.status, 1);
+  assert.match(broken.stderr, /E_ANTIGRAVITY_CAPTURE/);
+  const log = join(root, 'memory', 'logs', 'hook-failures.log');
+  assert.ok(existsSync(log));
+  assert.match(readFileSync(log, 'utf8'), /HOOK_ANTIGRAVITY_FAILED/);
+  assert.equal(run(['antigravity-hook', 'bogus']).status, 1);
 });

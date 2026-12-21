@@ -974,3 +974,64 @@ test('Antigravity install and E1 share a Stop group and uninstall preserves othe
     home.restore();
   }
 });
+
+test('install and uninstall honor CLAUDE_CONFIG_DIR and CODEX_HOME and leave ~/.claude and ~/.codex alone', async () => {
+  const home = makeTempHome();
+  if (home.resolved !== home.dir) { home.restore(); return; }
+  const claudeDir = join(home.dir, 'elsewhere', 'claude');
+  const codexDir = join(home.dir, 'elsewhere', 'codex');
+  const saved = { claude: process.env.CLAUDE_CONFIG_DIR, codex: process.env.CODEX_HOME };
+  process.env.CLAUDE_CONFIG_DIR = claudeDir;
+  process.env.CODEX_HOME = codexDir;
+  const unsilence = silence();
+  try {
+    await run([]);
+    assert.ok(existsSync(join(claudeDir, 'settings.json')));
+    assert.ok(existsSync(join(claudeDir, 'commands', 'tl.md')));
+    assert.ok(existsSync(join(codexDir, 'hooks.json')));
+    assert.ok(existsSync(join(codexDir, 'config.toml')));
+    assert.equal(existsSync(join(home.dir, '.claude')), false);
+    assert.equal(existsSync(join(home.dir, '.codex')), false);
+    await run(['--uninstall']);
+    assert.equal(existsSync(join(claudeDir, 'commands', 'tl.md')), false);
+    assert.equal(JSON.stringify(JSON.parse(readFileSync(join(codexDir, 'hooks.json'), 'utf8')).hooks ?? {}).includes('throughline'), false);
+  } finally {
+    unsilence();
+    for (const [key, value] of [['CLAUDE_CONFIG_DIR', saved.claude], ['CODEX_HOME', saved.codex]]) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    home.restore();
+  }
+});
+
+test('install updates a managed hook in place, removes retired commands and keeps other tools hooks', async () => {
+  const home = makeTempHome();
+  if (home.resolved !== home.dir) { home.restore(); return; }
+  const settingsPath = join(home.dir, '.claude', 'settings.json');
+  mkdirSync(join(home.dir, '.claude'), { recursive: true });
+  writeFileSync(settingsPath, JSON.stringify({ hooks: {
+    Stop: [
+      { matcher: 'x', hooks: [{ type: 'command', command: 'other-tool stop' }, { type: 'command', command: 'throughline process-turn' }] },
+      { hooks: [{ type: 'command', command: 'throughline capture-tool' }] },
+    ],
+    UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'throughline inject-context' }, { type: 'command', command: 'keep-me' }] }],
+  } }));
+  const unsilence = silence();
+  try {
+    await run([]);
+    const hooks = JSON.parse(readFileSync(settingsPath, 'utf8')).hooks;
+    const stop = hooks.Stop.flatMap(group => group.hooks);
+    assert.deepEqual(stop.filter(h => h.command === 'throughline process-turn'), [{ type: 'command', command: 'throughline process-turn', async: true }]);
+    assert.equal(hooks.Stop[0].matcher, 'x');
+    assert.ok(stop.some(h => h.command === 'other-tool stop'));
+    const all = JSON.stringify(hooks);
+    assert.equal(all.includes('capture-tool'), false);
+    assert.equal(all.includes('inject-context'), false);
+    assert.ok(all.includes('keep-me'));
+    await run([]);
+    assert.deepEqual(JSON.parse(readFileSync(settingsPath, 'utf8')).hooks, hooks);
+  } finally {
+    unsilence();
+    home.restore();
+  }
+});

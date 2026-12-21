@@ -222,9 +222,6 @@ test('codex-hook user-prompt-submit does not inject auto-refresh instruction at 
     });
 
     assert.equal(result.status, 'ok');
-    assert.equal(result.autoRefreshPrompt.status, 'skipped');
-    assert.equal(result.autoRefreshPrompt.reason, 'codex_auto_refresh_disabled');
-    assert.equal(result.autoRefreshPrompt.output, undefined);
     assert.equal(result.captured.sessionId, `codex:${threadId}`);
     assert.equal(monitorState.sessionId, `codex:${threadId}`);
   } finally {
@@ -239,7 +236,6 @@ test('codex-hook prompt and tool hooks both stay quiet when auto-refresh is disa
   const project = mkdtempSync(join(tmpdir(), 'tl-codex-hook-project-'));
   const threadId = '019dfaba-f87e-7f41-a144-d5ca7c6dd7f9';
   const db = makeDb();
-  const autoRefreshStateStore = makeMemoryAutoRefreshStateStore();
   try {
     const rolloutPath = writeRollout(codexHome, {
       id: threadId,
@@ -269,7 +265,6 @@ test('codex-hook prompt and tool hooks both stay quiet when auto-refresh is disa
       db,
       ensureMonitorTask: () => {},
       writeMonitorState: () => {},
-      autoRefreshStateStore,
     });
     const second = await runCodexPostToolUseHook({
       payload: {
@@ -283,15 +278,8 @@ test('codex-hook prompt and tool hooks both stay quiet when auto-refresh is disa
       db,
       ensureMonitorTask: () => {},
       writeMonitorState: () => {},
-      autoRefreshStateStore,
     });
 
-    assert.equal(first.autoRefreshPrompt.status, 'skipped');
-    assert.equal(first.autoRefreshPrompt.reason, 'codex_auto_refresh_disabled');
-    assert.equal(first.autoRefreshPrompt.output, undefined);
-    assert.equal(second.autoRefreshPrompt.status, 'skipped');
-    assert.equal(second.autoRefreshPrompt.reason, 'codex_auto_refresh_disabled');
-    assert.equal(second.autoRefreshPrompt.output, undefined);
   } finally {
     db.close();
     rmSync(codexHome, { recursive: true, force: true });
@@ -335,9 +323,6 @@ test('codex-hook user-prompt-submit stays quiet below 75%', async () => {
     });
 
     assert.equal(result.status, 'ok');
-    assert.equal(result.autoRefreshPrompt.status, 'skipped');
-    assert.equal(result.autoRefreshPrompt.reason, 'codex_auto_refresh_disabled');
-    assert.equal(result.autoRefreshPrompt.output, undefined);
   } finally {
     db.close();
     rmSync(codexHome, { recursive: true, force: true });
@@ -382,9 +367,6 @@ test('codex-hook post-tool-use does not inject auto-refresh instruction at 75%',
     });
 
     assert.equal(result.status, 'ok');
-    assert.equal(result.autoRefreshPrompt.status, 'skipped');
-    assert.equal(result.autoRefreshPrompt.reason, 'codex_auto_refresh_disabled');
-    assert.equal(result.autoRefreshPrompt.output, undefined);
   } finally {
     db.close();
     rmSync(codexHome, { recursive: true, force: true });
@@ -436,7 +418,6 @@ test('codex-hook stop ignores auto-refresh backoff store while disabled', async 
   const project = mkdtempSync(join(tmpdir(), 'tl-codex-hook-project-'));
   const threadId = '019dfaba-f87e-7f41-a144-d5ca7c6dd7f9';
   const db = makeDb();
-  const autoRefreshStateStore = makeMemoryAutoRefreshStateStore();
   try {
     const rolloutPath = writeRollout(codexHome, {
       id: threadId,
@@ -465,7 +446,6 @@ test('codex-hook stop ignores auto-refresh backoff store while disabled', async 
       db,
       ensureMonitorTask: () => {},
       writeMonitorState: () => {},
-      autoRefreshStateStore,
       runAutoRefresh: async (args) => {
         assert.fail('runAutoRefresh should not be called while Codex auto-refresh is disabled');
         return {
@@ -580,15 +560,3 @@ function tokenCountEvent({ inputTokens, outputTokens, contextWindow }) {
   });
 }
 
-function makeMemoryAutoRefreshStateStore() {
-  const states = new Map();
-  return {
-    read(threadId) {
-      const state = states.get(threadId);
-      return state ? structuredClone(state) : null;
-    },
-    write(threadId, state) {
-      states.set(threadId, structuredClone(state));
-    },
-  };
-}

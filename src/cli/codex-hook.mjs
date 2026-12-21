@@ -234,11 +234,7 @@ export async function runCodexStopHook({
   writeMonitorState = null,
   ensureMonitorTask = null,
   buildMonitorUsage = null,
-  runAutoRefresh = null,
-  autoRefreshStateStore = null,
 } = {}) {
-  void runAutoRefresh;
-  void autoRefreshStateStore;
   const capturedState = await captureCodexHookSession({
     args,
     payload,
@@ -279,7 +275,6 @@ export async function runCodexUserPromptSubmitHook({
   writeMonitorState = null,
   ensureMonitorTask = null,
   buildMonitorUsage = null,
-  autoRefreshStateStore = null,
 } = {}) {
   return runCodexContextRefreshInstructionHook({
     eventName: 'UserPromptSubmit',
@@ -290,7 +285,6 @@ export async function runCodexUserPromptSubmitHook({
     writeMonitorState,
     ensureMonitorTask,
     buildMonitorUsage,
-    autoRefreshStateStore,
   });
 }
 
@@ -302,7 +296,6 @@ export async function runCodexPostToolUseHook({
   writeMonitorState = null,
   ensureMonitorTask = null,
   buildMonitorUsage = null,
-  autoRefreshStateStore = null,
 } = {}) {
   return runCodexContextRefreshInstructionHook({
     eventName: 'PostToolUse',
@@ -313,7 +306,6 @@ export async function runCodexPostToolUseHook({
     writeMonitorState,
     ensureMonitorTask,
     buildMonitorUsage,
-    autoRefreshStateStore,
   });
 }
 
@@ -326,10 +318,8 @@ async function runCodexContextRefreshInstructionHook({
   writeMonitorState = null,
   ensureMonitorTask = null,
   buildMonitorUsage = null,
-  autoRefreshStateStore = null,
 } = {}) {
   void eventName;
-  void autoRefreshStateStore;
   const capturedState = await captureCodexHookSession({
     args,
     payload,
@@ -348,7 +338,6 @@ async function runCodexContextRefreshInstructionHook({
       codexThreadIdSource: capturedState.identity?.codexThreadIdSource,
       captured: capturedState.captured,
       monitorState: capturedState.monitorState,
-      autoRefreshPrompt: null,
     };
   }
 
@@ -358,7 +347,6 @@ async function runCodexContextRefreshInstructionHook({
     codexThreadIdSource: capturedState.identity.codexThreadIdSource,
     captured: capturedState.captured,
     monitorState: capturedState.monitorState,
-    autoRefreshPrompt: codexAutoRefreshDisabledResult(),
   };
 }
 
@@ -452,8 +440,6 @@ export async function run(argv = []) {
       process.stdout.write(JSON.stringify({ continue: false, stopReason: result.stopReason }) + '\n');
     } else if (parsed.json) {
       process.stdout.write(JSON.stringify(result, null, 2) + '\n');
-    } else if (result.autoRefreshPrompt?.output) {
-      process.stdout.write(result.autoRefreshPrompt.output + '\n');
     }
     // continue=falseは、明示した失敗理由を含めてhostへ停止を届けた返答。背景処理の成否は引き継ぎ状態へ記録する。
     process.exit(typeof result.continue === 'boolean' || result.status === 'ok' || result.status === 'skipped' ? 0 : 1);

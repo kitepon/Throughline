@@ -6,7 +6,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { isAbsolute, join, posix, win32 } from 'node:path';
-import { homedir } from 'node:os';
+import { claudeConfigDir } from '../host-homes.mjs';
 import { CLAUDE_HOST, hostOfSessionId } from './identity.mjs';
 
 /**
@@ -19,7 +19,7 @@ import { CLAUDE_HOST, hostOfSessionId } from './identity.mjs';
  */
 export function deriveClaudeTranscriptPath(projectPath, sessionId) {
   const mungedProjectPath = `-${String(projectPath).replace(/[/.]/g, '-').replace(/^-+/, '')}`;
-  return join(homedir(), '.claude', 'projects', mungedProjectPath, `${sessionId}.jsonl`);
+  return join(claudeConfigDir(), 'projects', mungedProjectPath, `${sessionId}.jsonl`);
 }
 
 // Claude Code の背景 task 通知は user 発言として transcript に入る。識別子・出力 path・

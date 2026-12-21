@@ -65,7 +65,7 @@ if (cmd !== undefined && !cmd.startsWith('-') && cmd !== 'help' && rest.some(a =
 
 // hook入口では、送信を明示して有効にした端末だけ、未受領のruntime errorを裏で送るprocessを起こす。
 // 既定（送信設定なし）では小さなファイル1つを見るだけで、通信もprocess起動もしない。
-if (['process-turn', 'session-start', 'prompt-submit', 'pre-compact', 'codex-hook'].includes(cmd)) {
+if (['process-turn', 'session-start', 'prompt-submit', 'pre-compact', 'codex-hook', 'antigravity-hook'].includes(cmd)) {
   try {
     (await import('../src/runtime-error-report-trigger.mjs')).triggerRuntimeErrorReportBestEffort();
   } catch {
@@ -548,8 +548,8 @@ Hook subcommands (called by Claude Code / Codex):
   throughline prompt-submit   UserPromptSubmit hook (/tl & /clear baton writer)
   throughline pre-compact     PreCompact hook (Claude auto-handoff: stop auto-compaction and leave a mark)
   throughline pre-tool-use    PreToolUse hook (Claude auto-handoff: stop the old conversation and start the successor)
-  throughline codex-hook user-prompt-submit Codex current-session refresh prompt hook
-  throughline codex-hook post-tool-use Codex current-session refresh tool-loop hook
+  throughline codex-hook user-prompt-submit Codex UserPromptSubmit hook (capture and monitor state)
+  throughline codex-hook post-tool-use Codex PostToolUse hook (capture and monitor state)
   throughline codex-hook stop Codex Stop hook
   throughline codex-hook pre-compact Codex auto-compaction hook (stop and continue)
   throughline claude-forward-wait Stop hook (Claude auto-handoff: forward input sent to a handed-off conversation)

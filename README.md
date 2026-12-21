@@ -53,8 +53,8 @@ See [Antigravity capture and handoff](docs/architecture/antigravity-capture.md).
 <details>
 <summary><b>Also using Codex?</b> Global install registers Codex hooks too — click for details.</summary>
 
-Global install also registers Codex `UserPromptSubmit`, `PostToolUse`, and
-`Stop` hooks in `~/.codex/hooks.json` and enables
+Global install also registers Codex `UserPromptSubmit`, `PostToolUse`, `Stop`, and
+`PreCompact(auto)` hooks in `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`) and enables
 `[features].hooks = true` in `~/.codex/config.toml`. The deprecated
 `[features].codex_hooks` line is removed if present, because Codex warns about
 it and treats it as an alias of `hooks`. The Codex hooks invoke the installed
@@ -126,7 +126,7 @@ throughline auto-handoff disable --host claude
 ```
 
 - **Scope:** omit `--project` to cover every project. Codex and Claude settings are independent. Manual `/compact`, compaction inside a subagent and `claude -p` script runs are never continued automatically.
-- **Codex Desktop:** `enable` registers the `PreCompact(auto)` hook and checks its approval through the official API. Verified on real macOS, Windows (from 0.16.6) and Linux (from 0.16.7) Codex Desktop; VS Code and CLI are unverified. A bundled Codex 0.162 or newer needs Throughline 0.16.7 or newer.
+- **Codex Desktop:** `enable` turns auto-handoff on and checks the approval of the `PreCompact(auto)` hook through the official API; `install` registers that hook for every Codex user (the same hook set whether or not auto-handoff is on, ADR 0074) and it returns at once while auto-handoff is off. Verified on real macOS, Windows (from 0.16.6) and Linux (from 0.16.7) Codex Desktop; VS Code and CLI are unverified. A bundled Codex 0.162 or newer needs Throughline 0.16.7 or newer.
 - **Claude Code:** `enable` registers the `PreCompact`, `PreToolUse` and `Stop` hooks (`disable` removes them). Each tool call and each turn end runs one extra hook, which returns immediately in non-successor conversations. Linux and macOS use `claude --bg`; Windows starts a hidden terminal directly.
 - **Memory handed over:** the latest 20 turns as L2 full text, older turns as L1. Tool results and thinking are not injected; `auto-handoff detail` returns the frozen L2/L3 by handoff ID, origin and turn, also across A→B→C chains.
 - **Safe failure:** if the summary is not ready within 20 seconds, or a worker fails to start, Throughline warns and leaves the old turn, goal and compaction untouched; it does not record a successful handoff. After the old turn is stopped, failures and unknown results keep a fixed reason code and never resend the instruction automatically. A running Codex goal (`/goal`) defers the switch (`handoff_active_goal_conditional_resume_unavailable`; [ADR 0070](docs/adr/0070-codex-memory-preparation-before-source-stop.md)). A failure opens a local explanation page.
@@ -791,7 +791,7 @@ Example output:
   does not delay Claude's reply from reaching you. L1 summarization can run
   Codex CLI and, on failure, Claude Haiku; these subprocesses may take seconds
   to tens of seconds. L1 is pulled when older context is needed.
-  `throughline install` updates the managed Stop hook shape on existing installs.
+  `throughline install` replaces each managed Claude hook in place with the current definition (an older synchronous Stop hook becomes async) and removes retired Throughline commands; other tools' hooks are left alone.
 
 ### VS Code auto-start (automatic)
 
@@ -859,6 +859,23 @@ entry to the `tasks` array yourself:
 
 ---
 
+## Environment variables
+
+| Variable | Effect | Accepted values |
+| --- | --- | --- |
+| `THROUGHLINE_HOME` | Data root for the database, state and logs | An absolute directory (default `~/.throughline`) |
+| `CLAUDE_CONFIG_DIR` | Claude Code config directory used by `install`, `uninstall`, `doctor` and transcript lookup | A directory (default `~/.claude`) |
+| `CODEX_HOME` | Codex home used by `install`, `uninstall`, `doctor`, `harness-entries` and rollout lookup | A directory (default `~/.codex`) |
+| `THROUGHLINE_DISABLE_AUTO_HANDOFF` | Turns off the Claude `/clear` auto path (explicit `/tl` batons still work) | `1` (off), `0` (on) |
+| `THROUGHLINE_AUTO_HANDOFF_OPEN` | Opens a Claude successor in Claude Desktop | `origin`, `desktop`, `off` (default `off`) |
+| `THROUGHLINE_AUTO_HANDOFF_REMOTE_CONTROL` | Forces Remote Control on or off for a Claude successor | `on`, `off` |
+| `THROUGHLINE_AUTO_HANDOFF_WAKE` | Stops waking a stopped Claude successor | `off`, `on` (default `on`) |
+| `THROUGHLINE_L1_MODEL`, `THROUGHLINE_L1_EFFORT`, `THROUGHLINE_L1_RATIO` | Model, reasoning effort and size ratio (`0 < r <= 1`) of the L1 summarizer; an invalid ratio is an error | See [ADR 0015](docs/adr/0015-l1-summarizer-model-effort-ratio.md) |
+| `THROUGHLINE_CODEX_CLI_BIN` | Codex CLI used by the L1 summarizer; blank means the default | A path |
+| `THROUGHLINE_CODEX_APP_SERVER_BIN` | Codex binary used by the Codex diagnostic smoke commands; blank means `codex` | A path |
+
+Values are trimmed and case-insensitive. A switch that is set to anything else is ignored and reported in `~/.throughline/logs/hook-failures.log` and on stderr as `ENV_SWITCH_INVALID`; a hook never fails because of it.
+
 ## Commands
 
 The published version is shown by the npm badge at the top, the development version is in `package.json`, and per-version changes are in [CHANGELOG.md](CHANGELOG.md).Throughline supports Claude Code, Codex,
@@ -878,7 +895,7 @@ actual reply body remain intact.
 
 | Command                                        | What it does                                                 |
 | ---------------------------------------------- | ------------------------------------------------------------ |
-| `throughline install`                          | Register Claude user hooks/slash commands, the global Codex UserPromptSubmit/PostToolUse/Stop hooks, the global `$throughline` Codex skill, `~/.grok/hooks/throughline.json`, `~/.cursor/hooks.json`, `~/.gemini/config/hooks.json` (Antigravity CLI), and the current VS Code monitor task when applicable |
+| `throughline install`                          | Register Claude user hooks/slash commands, the global Codex UserPromptSubmit/PostToolUse/Stop/PreCompact(auto) hooks, the global `$throughline` Codex skill, `~/.grok/hooks/throughline.json`, `~/.cursor/hooks.json`, `~/.gemini/config/hooks.json` (Antigravity CLI), and the current VS Code monitor task when applicable |
 | `throughline install --project`                | Register Claude hooks/slash commands in this repo only       |
 | `throughline install --own-files`              | Place only the slash commands and the `$throughline` Codex skill, for a host that writes the shared hook files itself from `throughline harness-entries --json` (ADR 0074) |
 | `throughline self-update [--json]`             | Update the official npm package, verify that public PATH resolves to that new CLI/version, reapply product-owned integrations, migrate an existing database, and verify public diagnostics in one call |

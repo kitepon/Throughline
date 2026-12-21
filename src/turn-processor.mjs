@@ -49,6 +49,14 @@ import { pathToFileURL } from 'node:url';
 import { existsSync } from 'node:fs';
 import { recordRuntimeErrorBestEffort } from './runtime-error-store.mjs';
 import { logHookFailure } from './hook-failure-log.mjs';
+
+// When every L1 backend failed the full text is kept as the summary (ADR 0015). Say why, so a bad THROUGHLINE_L1_MODEL or a
+// missing codex CLI does not silently leave every turn uncompressed. hook-failures.log only: ADR 0041 does not count single backend failures.
+export function logL1RawFallback(result, log = logHookFailure) {
+  if (result?.source !== 'raw_l2') return false;
+  log('L1_SUMMARIZER_RAW_L2', new Error(`L1 summary kept as raw L2 (codex_cli: ${result.codexCliReason ?? 'not tried'}; haiku: ${result.haikuReason ?? 'failed'})`));
+  return true;
+}
 import { writeCompletedTurnReceipts } from './completed-turn-receipts.mjs';
 import { hostAdapterForSessionId, parseHookPayload } from './hosts/index.mjs';
 import { readClaudeRelocatedCwd } from './hosts/claude.mjs';
@@ -417,10 +425,12 @@ async function processStop() {
         userRow ? { content: userRow.text } : null,
         asstRow ? { content: asstRow.text } : null,
       );
-      const { summary } = summarizeToL1(l2ForSummary, {
+      const l1 = summarizeToL1(l2ForSummary, {
         projectPath: cwd ?? process.cwd(),
         hostMode: 'claude-primary',
       });
+      const { summary } = l1;
+      logL1RawFallback(l1);
 
       db.prepare(
         `INSERT OR IGNORE INTO skeletons

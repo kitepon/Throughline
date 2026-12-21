@@ -176,7 +176,7 @@ export async function run(args) {
     '### Model Visibility Smoke',
     `When asked for the Throughline model-visible smoke marker, reply exactly: ${parsed.marker}`,
   ].join('\n');
-  const command = parsed.codexAppServerBin ?? process.env.THROUGHLINE_CODEX_APP_SERVER_BIN ?? 'codex';
+  const command = parsed.codexAppServerBin ?? (process.env.THROUGHLINE_CODEX_APP_SERVER_BIN?.trim() || 'codex');
   const result = await runCodexModelVisibilitySmoke({
     threadId: codexThreadId,
     cwd: process.cwd(),

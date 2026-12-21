@@ -12,7 +12,7 @@ export const THROUGHLINE_HOME_ENV = 'THROUGHLINE_HOME';
 
 function custom(env) {
   const value = env[THROUGHLINE_HOME_ENV];
-  return typeof value === 'string' && value.trim() ? value : null;
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
 /** Data root: DB, logs, session state, handoff state. */

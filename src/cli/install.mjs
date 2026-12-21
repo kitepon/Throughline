@@ -18,6 +18,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, mkdtempSync, rename
 import { join, dirname, resolve, delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
+import { claudeConfigDir, codexHome } from '../host-homes.mjs';
 import { ensureMonitorTaskFile, shouldRecommendGitignore } from '../vscode-task.mjs';
 import { readClaudeAutoHandoffConfig } from '../claude-auto-handoff-config.mjs';
 import {
@@ -60,12 +61,21 @@ const SC_SLASH_COMMAND_FILES = ['tl.md', 'sc-detail.md'];
 const CODEX_SKILLS_SRC = join(PACKAGE_ROOT, 'codex', 'skills');
 const CODEX_SKILL_NAMES = ['throughline'];
 const CODEX_HOOKS_RELATIVE_PATH = ['.codex', 'hooks.json'];
-const CODEX_CONFIG_RELATIVE_PATH = ['.codex', 'config.toml'];
 const GROK_HOOKS_RELATIVE_PATH = ['.grok', 'hooks', 'throughline.json'];
 const CURSOR_HOOKS_RELATIVE_PATH = ['.cursor', 'hooks.json'];
 
 // Throughline が管理する hook コマンド一覧
 // schema v4 以降: PostToolUse (capture-tool) は廃止。Stop 内で L2/L3 を一括処理する。
+// 旧コマンド。install と uninstall が除去する（設定に残っていると、消えたコマンドを毎ターン呼ぶ）。
+const SC_RETIRED_COMMANDS = [
+  'throughline inject-context',
+  'throughline capture-tool',
+  'node src/detail-capture.mjs',
+  'node src/classifier.mjs',
+  'node src/turn-processor.mjs',
+  'node src/context-injector.mjs',
+];
+
 const SC_COMMANDS = [
   'throughline process-turn',
   'throughline session-start',
@@ -73,13 +83,7 @@ const SC_COMMANDS = [
   'throughline pre-compact',
   'throughline pre-tool-use',
   'throughline claude-forward-wait',
-  // 旧コマンド（アンインストール時に除去する）
-  'throughline inject-context',
-  'throughline capture-tool',
-  'node src/detail-capture.mjs',
-  'node src/classifier.mjs',
-  'node src/turn-processor.mjs',
-  'node src/context-injector.mjs',
+  ...SC_RETIRED_COMMANDS,
 ];
 
 const SC_HOOKS = {
@@ -175,26 +179,26 @@ function resolveSettingsPath(args) {
   if (args.includes('--project')) {
     return join(process.cwd(), '.claude', 'settings.json');
   }
-  return join(homedir(), '.claude', 'settings.json');
+  return join(claudeConfigDir(), 'settings.json');
 }
 
 function resolveCommandsDir(args) {
   if (args.includes('--project')) {
     return join(process.cwd(), '.claude', 'commands');
   }
-  return join(homedir(), '.claude', 'commands');
+  return join(claudeConfigDir(), 'commands');
 }
 
 function resolveCodexHooksPath() {
-  return join(homedir(), ...CODEX_HOOKS_RELATIVE_PATH);
+  return join(codexHome(), 'hooks.json');
 }
 
 function resolveCodexConfigPath() {
-  return join(homedir(), ...CODEX_CONFIG_RELATIVE_PATH);
+  return join(codexHome(), 'config.toml');
 }
 
 function resolveCodexSkillsDir() {
-  return join(homedir(), '.codex', 'skills');
+  return join(codexHome(), 'skills');
 }
 
 function resolveGrokHooksPath() {
@@ -533,7 +537,7 @@ function installCodexHooks() {
   return { hooksPath, configPath };
 }
 
-const defaultClaudeSettingsPath = () => join(homedir(), '.claude', 'settings.json');
+const defaultClaudeSettingsPath = () => join(claudeConfigDir(), 'settings.json');
 
 function isClaudeAutoHandoffEntry(group, event) {
   const entry = CLAUDE_AUTO_HANDOFF_HOOKS[event];
@@ -598,9 +602,9 @@ export function removeClaudeAutoHandoffHooks(settingsPath = defaultClaudeSetting
   return { settingsPath, removed: true };
 }
 
-export function installCodexAutoHandoffHook(codexHome = join(homedir(), '.codex')) {
-  const hooksPath = join(codexHome, 'hooks.json');
-  const configPath = join(codexHome, 'config.toml');
+export function installCodexAutoHandoffHook(home = codexHome()) {
+  const hooksPath = join(home, 'hooks.json');
+  const configPath = join(home, 'config.toml');
   const current = readSettings(hooksPath);
   current.hooks ??= {};
   const entry = createCodexHooks(current.hooks).PreCompact;
@@ -715,15 +719,27 @@ export async function run(args = []) {
   }
 
   // インストール
+  // A managed hook is found by its command and replaced in place with the current definition (async, timeout), so an
+  // install from before a shape change is brought up to date. Other tools' hooks, and groups, stay as they are.
+  const retired = new Set(SC_RETIRED_COMMANDS);
   for (const [key, entry] of Object.entries(SC_HOOKS)) {
-    const list = existingHooks[key] ?? [];
-    const cmd = entry.hooks[0].command;
-    const alreadyExists = list.some(group =>
-      (group.hooks ?? []).some(h => h.command === cmd)
-    );
-    if (!alreadyExists) {
-      existingHooks[key] = [entry, ...list];
-    }
+    const current = entry.hooks[0];
+    let found = false;
+    const list = (existingHooks[key] ?? []).map(group => ({ ...group, hooks: (group.hooks ?? []).flatMap(h => {
+      if (h.command !== current.command) return [h];
+      if (found) return []; // a second copy of the managed command would run it twice
+      found = true;
+      return [{ ...current }];
+    }) })).filter((group, index) => group.hooks.length > 0 || (existingHooks[key][index].hooks ?? []).length === 0);
+    existingHooks[key] = found ? list : [entry, ...list];
+  }
+  for (const [key, groups] of Object.entries(existingHooks)) {
+    existingHooks[key] = groups.flatMap(group => {
+      const hooks = group.hooks ?? [];
+      const kept = hooks.filter(h => !retired.has(h.command));
+      return kept.length === hooks.length ? [group] : kept.length ? [{ ...group, hooks: kept }] : [];
+    });
+    if (existingHooks[key].length === 0) delete existingHooks[key];
   }
 
   current.hooks = existingHooks;
@@ -820,7 +836,7 @@ export async function run(args = []) {
  * Reads only <home>/.codex/hooks.json (to keep registered Codex command strings) and the Claude
  * auto-handoff setting; writes nothing.
  */
-export function harnessEntries({ home = homedir(), antigravity = false } = {}) {
+export function harnessEntries({ home = null, antigravity = false } = {}) {
   const claude = {};
   const add = (target, event, group) => { (target[event] ??= []).push(group); };
   for (const [event, group] of Object.entries(SC_HOOKS)) add(claude, event, group);
@@ -828,7 +844,7 @@ export function harnessEntries({ home = homedir(), antigravity = false } = {}) {
     for (const [event, group] of Object.entries(CLAUDE_AUTO_HANDOFF_HOOKS)) add(claude, event, group);
   }
   const codex = {};
-  const codexHooks = createCodexHooks(readSettings(join(home, ...CODEX_HOOKS_RELATIVE_PATH)).hooks ?? {});
+  const codexHooks = createCodexHooks(readSettings(home ? join(home, ...CODEX_HOOKS_RELATIVE_PATH) : resolveCodexHooksPath()).hooks ?? {});
   for (const [event, group] of Object.entries(codexHooks)) add(codex, event, group);
   return {
     schema: 'bellteam.harness-entries.v1',

@@ -352,7 +352,7 @@ After（L1+L2のみコンテキスト内、~60 トークン）:
 ### 6. 自動コンパクト閾値設定
 
 Throughline の核心は「序盤から積極的にコンテキストを削減する」ことです。  
-これを実現するため、`install.mjs` が Claude Code の自動コンパクト閾値を引き下げます。
+これを実現するため、インストーラが Claude Code の自動コンパクト閾値を引き下げます。
 
 **環境変数：**
 ```
@@ -364,8 +364,7 @@ CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=10
 - コンパクト後は L1+L2 のみ（~60 tok/turn）に置換されるため、すぐに容量が回復する
 - 結果として「コンテキストが常に小さく保たれる」状態を実現
 
-**設定場所：** `install.mjs` がプロジェクトの `.claude/settings.json` に自動書き込み  
-**カスタマイズ：** インストール時に閾値を指定可能（例: `node install.mjs --threshold 20   # 例: 20%に変更`）
+**設定場所：** インストーラがプロジェクトの `.claude/settings.json` に自動書き込み  
 
 ```json
 {
@@ -375,7 +374,7 @@ CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=10
 }
 ```
 
-**ユーザー体験：** `node install.mjs` を一度実行するだけで、あとは完全自動。  
+**ユーザー体験：** インストールを一度実行するだけで、あとは完全自動。  
 ユーザーは何も意識しなくてよい。
 
 ### 7. クロスプラットフォーム対応
@@ -410,7 +409,7 @@ Anthropic APIには「Context Editing」というベータ機能が存在する�
 - detail-capture: PostToolUseでL3をリアルタイム保存
 - turn-processor: StopでL1(サマリ)生成・保存
 - 直近10ターン保護ルール
-- install.mjs: hooks設定 + `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=10` を `.claude/settings.json` に書き込み
+- インストーラ: hooks設定 + `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=10` を `.claude/settings.json` に書き込み
 
 ### Phase 2: 構造化記憶
 - classifier: L2分類（ハイブリッド方式）
@@ -434,7 +433,6 @@ Anthropic APIには「Context Editing」というベータ機能が存在する�
 throughline/
 ├── README.md
 ├── package.json
-├── install.mjs              # ワンコマンドセットアップ
 ├── src/
 │   ├── db.mjs               # SQLite管理
 │   ├── detail-capture.mjs   # PostToolUse hook

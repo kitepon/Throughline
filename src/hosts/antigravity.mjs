@@ -4,6 +4,8 @@ import { openDb } from '../db.mjs';
 import { sameProjectPath } from '../project-path.mjs';
 import { markForkSessionFromEnv } from '../session-kind.mjs';
 import { TURN_START_PROMPT } from '../turn-start.mjs';
+import { logHookFailure } from '../hook-failure-log.mjs';
+import { recordRuntimeErrorBestEffort } from '../runtime-error-store.mjs';
 import { ANTIGRAVITY_HOST, ANTIGRAVITY_SESSION_PREFIX, isAntigravitySessionId } from './identity.mjs';
 
 const CONVERSATION_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -95,8 +97,9 @@ export function captureAntigravityStop(payload, { env = process.env } = {}) {
 
 export async function runAntigravityHook(args) {
   if (args.length !== 1 || args[0] !== 'stop') {
+    // Exit 1, not 2: a hook that exits 2 blocks the host (bin/throughline.mjs).
     console.error('usage: throughline antigravity-hook stop');
-    return 2;
+    return 1;
   }
   try {
     process.stdin.setEncoding('utf8');
@@ -106,6 +109,8 @@ export async function runAntigravityHook(args) {
     console.log('{}');
     return 0;
   } catch (error) {
+    recordRuntimeErrorBestEffort('HOOK_ANTIGRAVITY_FAILED');
+    logHookFailure('HOOK_ANTIGRAVITY_FAILED', error);
     console.error(/^E_ANTIGRAVITY_[A-Z]+$/.test(error.message) ? error.message : 'E_ANTIGRAVITY_CAPTURE');
     return 1;
   }
