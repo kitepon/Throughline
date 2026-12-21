@@ -1,6 +1,6 @@
 import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { codexHome as resolveCodexHome } from './host-homes.mjs';
-import { join, resolve, sep } from 'node:path';
+import { basename, join, resolve, sep } from 'node:path';
 
 const ROLLOUT_RE =
   /^rollout-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2})-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/;
@@ -58,14 +58,66 @@ export function listCodexThreadCandidates({
   return candidates.slice(0, limit);
 }
 
+/**
+ * The rollout path a host reported for this thread, when it really is that thread's rollout inside
+ * CODEX_HOME/sessions. Anything else (outside the sessions tree, another thread, a symlink out) is
+ * rejected so the caller walks the tree instead of reading a file the payload merely named.
+ */
+function trustedRolloutHint(hint, threadId, codexHome) {
+  if (typeof hint !== 'string' || hint.length === 0) return null;
+  try {
+    const real = realpathSync.native(hint);
+    const root = realpathSync.native(join(codexHome, 'sessions'));
+    if (!real.startsWith(root + sep)) return null;
+    const match = ROLLOUT_RE.exec(basename(real));
+    if (!match || match[2] !== threadId) return null;
+    const stat = statSync(real);
+    if (!stat.isFile()) return null;
+    return {
+      path: real,
+      threadId,
+      startedAt: match[1],
+      mtimeMs: stat.mtimeMs,
+      mtimeIso: stat.mtime.toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function findCodexThreadCandidate({
   threadId,
   codexHome = defaultCodexHome(),
   projectPath = process.cwd(),
   requireProjectMatch = true,
+  rolloutPathHint = null,
 } = {}) {
   if (typeof threadId !== 'string' || threadId.length === 0) {
     throw new Error('threadId is required');
+  }
+
+  const hinted = trustedRolloutHint(rolloutPathHint, threadId, codexHome);
+  if (hinted) {
+    const meta = readSessionMeta(hinted.path);
+    const cwd = meta?.cwd ?? null;
+    const matchesProject = cwd ? isSameProjectOrDescendant(normalizePath(cwd), normalizePath(projectPath)) : false;
+    // session_index.jsonl only supplies thread names, which capture does not use.
+    if (!requireProjectMatch || matchesProject) {
+      return {
+        id: threadId,
+        threadName: null,
+        updatedAt: hinted.mtimeIso,
+        indexedUpdatedAt: null,
+        rolloutStartedAt: hinted.startedAt,
+        rolloutPath: hinted.path,
+        cwd,
+        source: meta?.source ?? null,
+        cliVersion: meta?.cli_version ?? null,
+        forkedFromId: typeof meta?.forked_from_id === 'string' && meta.forked_from_id ? meta.forked_from_id : null,
+        matchesProject,
+        mtimeMs: hinted.mtimeMs,
+      };
+    }
   }
 
   const index = readSessionIndex(codexHome);

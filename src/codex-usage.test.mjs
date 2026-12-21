@@ -10,6 +10,7 @@ import {
   estimateCodexUsageFromRollout,
   readLatestCodexUsage,
 } from './codex-usage.mjs';
+import { parseCodexRolloutFile } from './codex-rollout-memory.mjs';
 
 test('readLatestCodexUsage: reads verified Codex token_count event shape', () => {
   const dir = mkdtempSync(join(tmpdir(), 'tl-codex-usage-'));
@@ -222,3 +223,40 @@ function row(type, payload) {
 function event(type, payload = {}) {
   return row('event_msg', { type, ...payload });
 }
+
+test('buildCodexMonitorUsage: the usage taken from a parse of the rollout equals reading the rollout again', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tl-codex-usage-'));
+  const tc = (input, output, extra = {}) => row('event_msg', {
+    type: 'token_count', info: { last_token_usage: { input_tokens: input, output_tokens: output }, ...extra },
+  });
+  const variants = {
+    'verified token_count': [
+      row('session_meta', { id: 't', cwd: '/repo', model_provider: 'openai' }),
+      row('turn_context', { model: 'gpt-5.5' }),
+      row('event_msg', { type: 'task_started' }), tc(100, 5, { model_context_window: 258000 }),
+      row('event_msg', { type: 'task_complete' }), tc(200, 7),
+      row('event_msg', { type: 'task_started' }), tc(300, 9, { model_context_window: 0 }),
+    ],
+    'provider only, open turn': [
+      row('session_meta', { id: 't', cwd: '/repo', model_provider: 'openai' }),
+      row('event_msg', { type: 'task_started' }), tc(10, 2),
+    ],
+    'no token_count (estimated)': [
+      row('session_meta', { id: 't', cwd: '/repo' }),
+      row('event_msg', { type: 'task_started' }), row('event_msg', { type: 'user_message', message: 'hello there' }),
+      row('event_msg', { type: 'agent_message', message: 'answer text' }), row('event_msg', { type: 'task_complete' }),
+    ],
+    'corrupt rows and a negative count': [
+      row('session_meta', { id: 't', cwd: '/repo' }), tc(-1, 3), tc(40, 'x'),
+    ],
+  };
+  try {
+    for (const [name, rows] of Object.entries(variants)) {
+      const rollout = join(dir, 'rollout.jsonl');
+      writeFileSync(rollout, rows.join('\n') + '\n{not json\n');
+      assert.deepEqual(buildCodexMonitorUsage(rollout, parseCodexRolloutFile(rollout)), buildCodexMonitorUsage(rollout), name);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

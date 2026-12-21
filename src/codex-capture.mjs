@@ -27,6 +27,7 @@ export function captureCodexRolloutToDb(
     projectPath = process.cwd(),
     now = Date.now(),
     fork = null,
+    rolloutPathHint = null,
   } = {},
 ) {
   if (!db) throw new Error('db is required');
@@ -39,6 +40,7 @@ export function captureCodexRolloutToDb(
     codexHome,
     projectPath,
     requireProjectMatch: false,
+    rolloutPathHint,
   });
   // 元projectと異なる場所へ移った同一threadは、現在turnの完結したcontextで束縛を確認する。
   let candidate = found?.matchesProject ? found : null;
@@ -89,7 +91,9 @@ export function captureCodexRolloutToDb(
     forkLabel = !fork ? null : candidate.forkedFromId ? markForkSession(db, sessionId, fork) : 'not_fork_rollout';
 
     // 全発言の本文が一致するターンの要約は保持する。rollbackや本文変更で古くなった要約だけを除く。
-    const before = db.prepare('SELECT turn_number, role, text FROM bodies WHERE session_id = ? ORDER BY id').all(sessionId);
+    const before = db.prepare(
+      'SELECT id, origin_session_id, turn_number, role, text, token_count, created_at FROM bodies WHERE session_id = ? ORDER BY id',
+    ).all(sessionId);
     const beforeTurns = bodyTurnTexts(before.map(row => ({ turnNumber: row.turn_number, ...row })));
     const afterTurns = bodyTurnTexts(rows);
     const deleteSummary = db.prepare('DELETE FROM skeletons WHERE session_id = ? AND turn_number = ?');
@@ -98,25 +102,7 @@ export function captureCodexRolloutToDb(
         deleteSummary.run(sessionId, row.turn_number);
       }
     }
-    db.prepare('DELETE FROM bodies WHERE session_id = ?').run(sessionId);
-
-    const insertBody = db.prepare(
-      `INSERT INTO bodies
-         (session_id, origin_session_id, turn_number, role, text, token_count, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    );
-
-    for (const row of rows) {
-      insertBody.run(
-        row.sessionId,
-        row.originSessionId,
-        row.turnNumber,
-        row.role,
-        row.text,
-        row.tokenCount,
-        row.createdAt,
-      );
-    }
+    syncBodyRows(db, sessionId, rows, now, before);
     detailSync = syncDetailRows(db, sessionId, detailRows, now);
 
     db.exec('COMMIT');
@@ -125,7 +111,7 @@ export function captureCodexRolloutToDb(
     throw err;
   }
 
-  return {
+  const result = {
     status: 'captured',
     source: 'codex-rollout',
     sourceAgent: 'codex',
@@ -142,6 +128,37 @@ export function captureCodexRolloutToDb(
     removedDetails: detailSync.removed,
     stats: parsed.stats,
   };
+  // The parse of this capture, so the caller builds usage without reading the rollout again.
+  // Not enumerable: results are printed as JSON and compared by value.
+  Object.defineProperty(result, 'parsedRollout', { value: parsed, enumerable: false });
+  return result;
+}
+
+/**
+ * L2 (bodies) も L3 と同じく、変わっていない先頭の行を残し、最初に食い違った行から後ろだけを書く (ADR 0042)。
+ * 食い違いは全列で決める。rollout に時刻が無い行の created_at は取り込んだ時刻なので、最初の時刻のまま残す。
+ */
+function syncBodyRows(db, sessionId, rows, now, existing) {
+  let kept = 0;
+  while (kept < existing.length && kept < rows.length) {
+    const have = existing[kept];
+    const want = rows[kept];
+    if (have.origin_session_id !== want.originSessionId || have.turn_number !== want.turnNumber ||
+        have.role !== want.role || have.text !== want.text || have.token_count !== want.tokenCount ||
+        !(have.created_at === want.createdAt || want.createdAt === now)) break;
+    kept++;
+  }
+  if (kept < existing.length) {
+    db.prepare('DELETE FROM bodies WHERE session_id = ? AND id >= ?').run(sessionId, existing[kept].id);
+  }
+  const insertBody = db.prepare(
+    `INSERT INTO bodies
+       (session_id, origin_session_id, turn_number, role, text, token_count, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  );
+  for (const row of rows.slice(kept)) {
+    insertBody.run(row.sessionId, row.originSessionId, row.turnNumber, row.role, row.text, row.tokenCount, row.createdAt);
+  }
 }
 
 /**

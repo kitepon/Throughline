@@ -217,3 +217,31 @@ test('listCodexThreadCandidates: sessionMetaCache reuses a rollout cwd by dev/in
     rmSync(moved, { recursive: true, force: true });
   }
 });
+
+test('findCodexThreadCandidate: a rollout path hint skips the sessions walk only when it is that thread rollout inside CODEX_HOME/sessions', () => {
+  const home = mkdtempSync(join(tmpdir(), 'tl-codex-hint-home-'));
+  const outside = mkdtempSync(join(tmpdir(), 'tl-codex-hint-out-'));
+  try {
+    const id = '019dfaba-f87e-7f41-a144-d5ca7c6dd7f9';
+    const name = `rollout-2026-05-06T09-40-50-${id}.jsonl`;
+    const dir = join(home, 'sessions', '2026', '05', '06');
+    mkdirSync(dir, { recursive: true });
+    const meta = JSON.stringify({ type: 'session_meta', payload: { id, cwd: home } }) + '\n';
+    const rollout = join(dir, name);
+    writeFileSync(rollout, meta);
+    writeFileSync(join(outside, name), meta);
+    writeFileSync(join(home, 'session_index.jsonl'), JSON.stringify({ id, thread_name: 'indexed name' }) + '\n');
+    const find = (hint) => findCodexThreadCandidate({ threadId: id, codexHome: home, projectPath: home, rolloutPathHint: hint });
+
+    // The hint is used: the session index (thread names) is not read.
+    assert.equal(find(rollout).threadName, null);
+    // Rejected hints fall back to the walk, which reads the index.
+    for (const hint of [join(outside, name), join(dir, '..', '..', '..', '..', 'nowhere', name), join(dir, `rollout-2026-05-06T09-40-50-019dfaba-f87e-7f41-a144-d5ca7c6dd7f8.jsonl`), '', null, 7]) {
+      assert.equal(find(hint).threadName, 'indexed name', String(hint));
+      assert.equal(find(hint).rolloutPath, rollout);
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});

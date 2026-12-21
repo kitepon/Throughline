@@ -50,12 +50,16 @@ export function writeCompletedTurnReceipts(inputs, options = {}) {
   if (normalized.some((input) => input.projectSha256 !== normalized[0].projectSha256)) {
     throw new TypeError('completed turn receipt batch must use one project');
   }
-  return withStoreLock(normalized[0], options, (privateDirectory) => {
+  return withStoreLock(normalized[0], options, (privateDirectory, database) => {
     const store = readStore(normalized[0], options, privateDirectory);
+    const chains = originChains(normalized);
+    const marks = readPublishedMarks(database, chains, store);
     let changed = false;
-    const receipts = normalized.map((input) => {
+    const receipts = normalized.map((input, index) => {
       const existing = store.receipts.find((receipt) => samePair(receipt, input));
       if (existing) return { ...existing };
+      // Older than the retained window but already published: do not publish it again.
+      if (marks.has(input.originSessionId) && chains.get(input.originSessionId).indexes.indexOf(index) < marks.get(input.originSessionId)) return null;
       const receipt = {
         schema_version: COMPLETED_TURN_RECEIPT_SCHEMA_VERSION,
         host: 'claude',
@@ -77,8 +81,64 @@ export function writeCompletedTurnReceipts(inputs, options = {}) {
       return { ...receipt };
     });
     if (changed) writeStore(store, normalized[0], options, privateDirectory);
+    // Recorded after the store file is replaced; a failure before this point records nothing.
+    writePublishedMarks(database, chains, store.next_sequence);
     return receipts;
   });
+}
+
+/**
+ * Published-through watermark (ADR 0078). The store keeps only the latest 256 receipts, so a turn that left
+ * the window cannot be told from a never-published one. Per origin session, the lock database remembers how
+ * many leading pairs of the chain were published and a digest of those pairs. A later Stop whose leading pairs
+ * have the same digest does not publish the evicted ones again; a rewritten chain (rollback) or a store that
+ * is behind the mark publishes as before.
+ */
+const PUBLISHED_MARK_LIMIT = 64;
+
+function originChains(inputs) {
+  const chains = new Map();
+  inputs.forEach((input, index) => {
+    const chain = chains.get(input.originSessionId) ?? { indexes: [], identities: [] };
+    chain.indexes.push(index);
+    chain.identities.push(`${input.userSha256}\0${input.assistantSha256}`);
+    chains.set(input.originSessionId, chain);
+  });
+  return chains;
+}
+
+function chainDigest(identities, count) {
+  return sha256(identities.slice(0, count).join('\n'));
+}
+
+/** origin -> number of leading batch pairs already published (only origins whose mark still matches). */
+function readPublishedMarks(database, chains, store) {
+  database.exec(`CREATE TABLE IF NOT EXISTS published (
+    origin_session_id TEXT PRIMARY KEY, count INTEGER NOT NULL, chain_sha256 TEXT NOT NULL,
+    next_sequence INTEGER NOT NULL, updated_at INTEGER NOT NULL)`);
+  const select = database.prepare('SELECT count, chain_sha256, next_sequence FROM published WHERE origin_session_id = ?');
+  const marks = new Map();
+  for (const [origin, chain] of chains) {
+    const row = select.get(origin);
+    if (!row || row.count > chain.identities.length || store.next_sequence < row.next_sequence) continue;
+    if (chainDigest(chain.identities, row.count) === row.chain_sha256) marks.set(origin, row.count);
+  }
+  return marks;
+}
+
+function writePublishedMarks(database, chains, nextSequence) {
+  const upsert = database.prepare(
+    `INSERT INTO published (origin_session_id, count, chain_sha256, next_sequence, updated_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(origin_session_id) DO UPDATE SET count = excluded.count, chain_sha256 = excluded.chain_sha256,
+       next_sequence = excluded.next_sequence, updated_at = excluded.updated_at`,
+  );
+  const now = Date.now();
+  for (const [origin, chain] of chains) {
+    upsert.run(origin, chain.identities.length, chainDigest(chain.identities, chain.identities.length), nextSequence, now);
+  }
+  database.exec(`DELETE FROM published WHERE origin_session_id NOT IN
+    (SELECT origin_session_id FROM published ORDER BY updated_at DESC, origin_session_id LIMIT ${PUBLISHED_MARK_LIMIT})`);
 }
 
 /** Read-only receipt snapshot. This never creates a directory, lock, or store file. */
@@ -189,7 +249,7 @@ function withStoreLock(normalized, options, operation) {
   try {
     database.exec(`PRAGMA busy_timeout=${COMPLETED_TURN_RECEIPT_LOCK_TIMEOUT_MS}; PRAGMA synchronous=FULL; BEGIN IMMEDIATE`);
     active = true;
-    const result = operation(privateDirectoryCapability(directory, options.env));
+    const result = operation(privateDirectoryCapability(directory, options.env), database);
     database.exec('COMMIT');
     active = false;
     return result;

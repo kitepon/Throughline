@@ -162,6 +162,7 @@ async function captureCodexHookSession({
     codexHome,
     projectPath,
     fork: forkIdentityFromEnv(env),
+    rolloutPathHint: payload.transcript_path ?? payload.transcriptPath ?? null,
   });
 
   if (captured.status !== 'captured') {
@@ -179,7 +180,7 @@ async function captureCodexHookSession({
     };
   }
 
-  const usage = (buildMonitorUsage ?? buildCodexMonitorUsage)(captured.rolloutPath);
+  const usage = (buildMonitorUsage ?? buildCodexMonitorUsage)(captured.rolloutPath, captured.parsedRollout);
   let monitorState = null;
   try {
     monitorState = {
