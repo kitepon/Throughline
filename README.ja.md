@@ -13,11 +13,12 @@
 
 [English](README.md) · **日本語**
 
-> **AI コーディングアシスタント（Claude Code・Codex・Grok・Cursor・Antigravity CLI）のコンテキスト消費を約 90% 削減しつつ、記憶はほぼそのまま残す。**
-> 「時間の新旧」ではなく **「コンテンツの種類」** で会話を分離する。人間が読みたいテキストは残し、機械が出力したツール I/O は SQLite に退避する。同じ判断、同じ文脈、9 割軽量。
+[30 秒で始める](#30-秒で始める) · [設計判断 (ADR)](docs/adr/) · [セキュリティ](SECURITY.md) · [貢献ガイド](CONTRIBUTING.md) · [変更履歴](CHANGELOG.md) · [リリース](https://github.com/kitepon/Throughline/releases) · [ライセンス](LICENSE) · [BellTeam](https://bellteam.kitepon.dev/)
 
-[kitepon.dev](https://kitepon.dev/)を運営する[クオ（@QLyun35332）](https://x.com/QLyun35332)が
-開発・メンテナンスしています。
+> **Claude Code・Codex・Grok・Cursor・Antigravity CLI のコンテキスト消費を約 90% 抑えながら、会話の記憶と文脈を引き継ぎます。**
+> 会話を **コンテンツの種類** で分離し、人が読む対話テキストはアクティブな文脈に残したまま、ツール入出力はローカル SQLite へ退避します。判断と文脈を保ったまま約 9 割軽量化できます。
+
+[kitepon.dev](https://kitepon.dev/#systems) を運営する [クオ（@QLyun35332）](https://x.com/QLyun35332) が開発・保守しており、[BellTeam](https://bellteam.kitepon.dev/) の継続記憶エンジンとしても稼働しています。
 
 ## 30 秒で始める
 

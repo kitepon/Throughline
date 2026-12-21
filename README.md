@@ -13,10 +13,12 @@
 
 **English** · [日本語](README.ja.md)
 
-> **Cut ~90% of your AI coding assistant's context usage (Claude Code, Codex, Grok, Cursor, Antigravity CLI) while keeping nearly all the memory.**
-> Throughline separates conversation by **type, not time** — humans-readable text stays, machine-generated tool output retires to SQLite. Same decisions, same context, 90% lighter.
+[Quick Start](#in-30-seconds) · [Architecture & ADRs](docs/adr/) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Releases](https://github.com/kitepon/Throughline/releases) · [License](LICENSE) · [BellTeam](https://bellteam.kitepon.dev/)
 
-Built and maintained by [Quo](https://x.com/QLyun35332) at [kitepon.dev](https://kitepon.dev/en).
+> **Cut ~90% of your AI coding assistant's context usage across Claude Code, Codex, Grok, Cursor, and Antigravity CLI while keeping the memory that matters.**
+> Throughline separates conversation by **content type**: human-readable text stays in active context, while machine-generated tool I/O retires to local SQLite. Same decisions, same continuity, ~90% lighter.
+
+Built and maintained by [Quo](https://x.com/QLyun35332) at [kitepon.dev](https://kitepon.dev/en), powering continuous session memory in [BellTeam](https://bellteam.kitepon.dev/).
 
 ## In 30 seconds
 
