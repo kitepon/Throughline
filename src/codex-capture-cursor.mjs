@@ -12,7 +12,11 @@ export function ensureCursorTable(db) {
     session_id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL, ino TEXT NOT NULL, byte_offset INTEGER NOT NULL,
     head_sha256 TEXT NOT NULL, tail_sha256 TEXT NOT NULL, active_turns INTEGER NOT NULL, db_turns INTEGER NOT NULL,
     task_started INTEGER NOT NULL, body_rows INTEGER NOT NULL, body_last_id INTEGER NOT NULL,
-    detail_rows INTEGER NOT NULL, detail_last_id INTEGER NOT NULL, usage_json TEXT NOT NULL, updated_at INTEGER NOT NULL)`);
+    detail_rows INTEGER NOT NULL, detail_last_id INTEGER NOT NULL, usage_json TEXT NOT NULL, updated_at INTEGER NOT NULL,
+    write_seq INTEGER NOT NULL DEFAULT 0)`);
+  // The tail reads and the validity counts seek by (session_id, id); no other index serves them.
+  db.exec('CREATE INDEX IF NOT EXISTS idx_bodies_session_id ON bodies(session_id, id)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_details_session_id ON details(session_id, id)');
 }
 
 export function readCursorRow(db, sessionId) {
@@ -27,8 +31,9 @@ export function readValidCursor(db, sessionId, rolloutPath) {
   try {
     row = readCursorRow(db, sessionId);
     if (!row || row.rollout_path !== rolloutPath) return null;
-    stat = statSync(rolloutPath);
-    if (String(stat.ino) !== row.ino || stat.size < row.byte_offset) return null;
+    stat = statSync(rolloutPath, { bigint: true });
+    // ino 0 is what some Windows filesystems report: then only the anchors vouch for the file.
+    if ((stat.ino !== 0n && String(stat.ino) !== row.ino) || stat.size < BigInt(row.byte_offset)) return null;
     const anchors = fileAnchors(rolloutPath, row.byte_offset);
     if (anchors.head !== row.head_sha256 || anchors.tail !== row.tail_sha256) return null;
     if (!rowsMatch(db, 'bodies', sessionId, row.body_last_id, row.body_rows) ||
@@ -55,7 +60,7 @@ export function fileAnchors(path, offset) {
     return {
       head: digest(fd, 0, Math.min(ANCHOR_BYTES, offset)),
       tail: digest(fd, Math.max(0, offset - ANCHOR_BYTES), offset),
-      ino: String(fstatSync(fd).ino),
+      ino: String(fstatSync(fd, { bigint: true }).ino),
     };
   } finally {
     closeSync(fd);
@@ -77,15 +82,21 @@ export function writeCursor(db, sessionId, rolloutPath, now, next) {
   const anchors = fileAnchors(rolloutPath, next.offset);
   db.prepare(
     `INSERT INTO codex_capture_cursor (session_id, rollout_path, ino, byte_offset, head_sha256, tail_sha256, active_turns,
-       db_turns, task_started, body_rows, body_last_id, detail_rows, detail_last_id, usage_json, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       db_turns, task_started, body_rows, body_last_id, detail_rows, detail_last_id, usage_json, updated_at, write_seq)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(session_id) DO UPDATE SET rollout_path = excluded.rollout_path, ino = excluded.ino,
        byte_offset = excluded.byte_offset, head_sha256 = excluded.head_sha256, tail_sha256 = excluded.tail_sha256,
        active_turns = excluded.active_turns, db_turns = excluded.db_turns, task_started = excluded.task_started,
        body_rows = excluded.body_rows, body_last_id = excluded.body_last_id, detail_rows = excluded.detail_rows,
-       detail_last_id = excluded.detail_last_id, usage_json = excluded.usage_json, updated_at = excluded.updated_at`,
+       detail_last_id = excluded.detail_last_id, usage_json = excluded.usage_json, updated_at = excluded.updated_at,
+       write_seq = excluded.write_seq`,
   ).run(sessionId, rolloutPath, anchors.ino, next.offset, anchors.head, anchors.tail, next.activeTurns, next.dbTurns,
-    next.taskStarted, next.bodyRows, next.bodyLastId, next.detailRows, next.detailLastId, JSON.stringify(next.usageState), now);
+    next.taskStarted, next.bodyRows, next.bodyLastId, next.detailRows, next.detailLastId, JSON.stringify(next.usageState), now, next.writeSeq);
+}
+
+/** Every capture that writes rows moves write_seq, so a capture holding an older read of the rollout sees it is stale. */
+export function bumpWriteSeq(db, sessionId) {
+  db.prepare('UPDATE codex_capture_cursor SET write_seq = write_seq + 1 WHERE session_id = ?').run(sessionId);
 }
 
 export function deleteCursor(db, sessionId) {

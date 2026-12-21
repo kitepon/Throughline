@@ -119,6 +119,7 @@ export function parseCodexRolloutFile(
 
     const payload = row?.payload;
     if (row?.type === 'compacted') {
+      if (resume) throw new CodexTailFallback('compaction after the cursor');
       stats.compactedRows++;
       const userMessages = compactedPayloadToUserMessages(payload, row.timestamp);
       stats.compactedReplacementUserMessages += userMessages.length;

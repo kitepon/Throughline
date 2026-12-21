@@ -713,6 +713,8 @@ test('カーソルを使う増分captureは、どの切り方・変わり方で�
     { rows: [...turn(1), ...turn(2)] }, // shrink
     { rows: [...turn(1), ...turn(2), ...turn(7), ...turn(8)] },
     { rows: [...turn(9), ...turn(2), ...turn(7), ...turn(8)] }, // head replaced
+    { rows: [...turn(9), ...turn(2), ...turn(7), ...turn(8), ...turn(10)] },
+    { rows: [...turn(9), ...turn(2), ...turn(7), ...turn(8), ...turn(10), { timestamp: '2026-05-06T00:40:53.000Z', type: 'compacted', payload: { message: '', replacement_history: [] } }, ...turn(11)] },
   ];
   const snapshot = (db) => ({
     bodies: db.prepare('SELECT origin_session_id, turn_number, role, text, token_count, created_at FROM bodies ORDER BY id').all(),

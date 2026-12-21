@@ -1,5 +1,5 @@
 import { CodexTailFallback, parseCodexRolloutFile } from './codex-rollout-memory.mjs';
-import { deleteCursor, readCursorRow, readValidCursor, writeCursor } from './codex-capture-cursor.mjs';
+import { bumpWriteSeq, deleteCursor, readCursorRow, readValidCursor, writeCursor } from './codex-capture-cursor.mjs';
 import { readCodexHandoffState } from './hosts/codex-handoff-state.mjs';
 import { sameProjectPath } from './project-path.mjs';
 import { isAbsolute } from 'node:path';
@@ -165,7 +165,7 @@ function captureParsedRollout(db, { candidate, sessionId, projectPath, now, fork
 
 function sameCursorRow(a, b) {
   return a && b && a.updated_at === b.updated_at && a.byte_offset === b.byte_offset && a.body_last_id === b.body_last_id &&
-    a.detail_last_id === b.detail_last_id;
+    a.detail_last_id === b.detail_last_id && a.write_seq === b.write_seq;
 }
 
 /** A detail whose (origin, source_id) is already stored before the cursor is dropped, as uq_details_source drops it. */
@@ -181,6 +181,7 @@ function saveCursor(db, { sessionId, candidate, parsed, cursor, base, rows, want
   const boundary = parsed.boundary;
   if (!boundary) {
     if (!cursor) deleteCursor(db, sessionId);
+    else bumpWriteSeq(db, sessionId);
     return;
   }
   const tailTurns = parsed.activeTurns.slice(0, boundary.turns);
@@ -198,6 +199,7 @@ function saveCursor(db, { sessionId, candidate, parsed, cursor, base, rows, want
     activeTurns: base.activeTurns + boundary.turns, dbTurns,
     bodyRows: base.bodyRows + bodyRows, bodyLastId: bodyRows > 0 ? bodyIds[bodyRows - 1].id : base.bodyLastId,
     detailRows: base.detailRows + detailRows, detailLastId: detailRows > 0 ? detailIds[detailRows - 1].id : base.detailLastId,
+    writeSeq: (cursor?.row.write_seq ?? 0) + 1,
   });
 }
 

@@ -16,13 +16,17 @@ follow the appended bytes.
 2. B is a quiescent boundary: just after a terminated `task_complete` row with no open turn, no pending messages or details, no
    post-rollback turn and not after a rollback. Rows before B depend only on bytes [0, B), and a parse from a fresh state at B equals the
    full parse continued. Compaction and diagnostic maps do not feed DB rows.
-3. A cursor is valid only if the path, inode, size >= B, both anchors and the DB counts/max ids at or below the stored ids all match.
+3. Capture also creates `bodies(session_id, id)` and `details(session_id, id)` indexes (`IF NOT EXISTS`): the tail reads and the validity counts seek by them.
+   The inode is read as BigInt and not compared when it is 0 (some Windows filesystems); the anchors then vouch for the file.
+   A cursor is valid only if the path, inode, size >= B, both anchors and the DB counts/max ids at or below the stored ids all match.
    Otherwise capture runs the full path (as in ADR 0079) and writes a new cursor. The cursor is a hint, never the source of truth.
 4. With a valid cursor capture parses only [B, EOF) (`resume`), numbers tail turns from the stored turn count, and syncs bodies, details and
-   skeleton pruning only against rows after the stored ids (ADR 0042 tail sync). A `thread_rolled_back` row or a tool output of an earlier call
+   skeleton pruning only against rows after the stored ids (ADR 0042 tail sync). A `thread_rolled_back` row, a `compacted` row or a tool output of an earlier call
    in the tail throws `CodexTailFallback` and the full path runs.
 5. The new cursor (newest boundary of this parse, else the old one) is written in the same `BEGIN IMMEDIATE` as the rows. The transaction
-   re-reads the cursor row; if another capture changed it, this one rolls back and runs once without the cursor.
+   re-reads the cursor row; if another capture changed it, this one rolls back, re-reads the rollout and runs once without the cursor.
+   Every capture that writes rows bumps `write_seq` on the cursor, even when the boundary does not move, so a hook holding an older read of an
+   in-flight turn cannot delete the rows a later hook already stored.
 6. `capturedTurns`, `capturedRows`, `capturedDetails`, `keptDetails` keep their whole-session meaning; `stats` count the parsed bytes only.
    The usage state is stored with the cursor; when a tail has no usage and the state has none, usage is read from the whole file.
 
