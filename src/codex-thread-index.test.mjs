@@ -235,6 +235,11 @@ test('findCodexThreadCandidate: a rollout path hint skips the sessions walk only
 
     // The hint is used: the session index (thread names) is not read.
     assert.equal(find(rollout).threadName, null);
+    // A home derived from the hint itself cannot vouch for it: the hint is judged against the host's own home.
+    const claimed = findCodexThreadCandidate({
+      threadId: id, codexHome: outside, projectPath: home, rolloutPathHint: join(outside, name), hintCodexHome: home,
+    });
+    assert.equal(claimed, null);
     // Rejected hints fall back to the walk, which reads the index.
     for (const hint of [join(outside, name), join(dir, '..', '..', '..', '..', 'nowhere', name), join(dir, `rollout-2026-05-06T09-40-50-019dfaba-f87e-7f41-a144-d5ca7c6dd7f8.jsonl`), '', null, 7]) {
       assert.equal(find(hint).threadName, 'indexed name', String(hint));

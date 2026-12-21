@@ -1,6 +1,7 @@
 import { recordRuntimeErrorBestEffort, resolveRecoveredRuntimeErrorBestEffort } from '../runtime-error-store.mjs';
 import { logHookFailure } from '../hook-failure-log.mjs';
 import { forkIdentityFromEnv } from '../session-kind.mjs';
+import { codexHome as resolveCodexHome } from '../host-homes.mjs';
 
 function parseArgs(argv) {
   const out = {
@@ -163,6 +164,8 @@ async function captureCodexHookSession({
     projectPath,
     fork: forkIdentityFromEnv(env),
     rolloutPathHint: payload.transcript_path ?? payload.transcriptPath ?? null,
+    // The payload names the rollout, so it cannot also name the home that vouches for it.
+    hintCodexHome: args.codexHome ?? resolveCodexHome(env),
   });
 
   if (captured.status !== 'captured') {

@@ -28,6 +28,7 @@ export function captureCodexRolloutToDb(
     now = Date.now(),
     fork = null,
     rolloutPathHint = null,
+    hintCodexHome = undefined,
   } = {},
 ) {
   if (!db) throw new Error('db is required');
@@ -41,6 +42,7 @@ export function captureCodexRolloutToDb(
     projectPath,
     requireProjectMatch: false,
     rolloutPathHint,
+    hintCodexHome,
   });
   // 元projectと異なる場所へ移った同一threadは、現在turnの完結したcontextで束縛を確認する。
   let candidate = found?.matchesProject ? found : null;

@@ -91,14 +91,17 @@ export function findCodexThreadCandidate({
   projectPath = process.cwd(),
   requireProjectMatch = true,
   rolloutPathHint = null,
+  // The home the hint must lie in. A caller passes the host's own home, never one derived from the hint itself.
+  hintCodexHome = codexHome,
 } = {}) {
   if (typeof threadId !== 'string' || threadId.length === 0) {
     throw new Error('threadId is required');
   }
 
-  const hinted = trustedRolloutHint(rolloutPathHint, threadId, codexHome);
-  if (hinted) {
-    const meta = readSessionMeta(hinted.path);
+  const hinted = trustedRolloutHint(rolloutPathHint, threadId, hintCodexHome);
+  const hintedMeta = hinted ? readSessionMeta(hinted.path) : null;
+  if (hinted && !(typeof hintedMeta?.id === 'string' && hintedMeta.id !== threadId)) {
+    const meta = hintedMeta;
     const cwd = meta?.cwd ?? null;
     const matchesProject = cwd ? isSameProjectOrDescendant(normalizePath(cwd), normalizePath(projectPath)) : false;
     // session_index.jsonl only supplies thread names, which capture does not use.
@@ -120,7 +123,7 @@ export function findCodexThreadCandidate({
     }
   }
 
-  const index = readSessionIndex(codexHome);
+  const index = readSessionIndex(codexHome, threadId);
   const rollouts = findRolloutFiles(join(codexHome, 'sessions'));
   const normalizedProject = normalizePath(projectPath);
 
@@ -152,13 +155,14 @@ export function findCodexThreadCandidate({
   return matches[0] ?? null;
 }
 
-export function readSessionIndex(codexHome = defaultCodexHome()) {
+export function readSessionIndex(codexHome = defaultCodexHome(), onlyThreadId = null) {
   const path = join(codexHome, 'session_index.jsonl');
   const index = new Map();
   if (!existsSync(path)) return index;
 
   for (const line of readFileSync(path, 'utf8').split('\n')) {
     if (!line.trim()) continue;
+    if (onlyThreadId && !line.includes(onlyThreadId)) continue; // other threads' rows are not parsed
     try {
       const row = JSON.parse(line);
       if (row && typeof row.id === 'string') {

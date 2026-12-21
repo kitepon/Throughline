@@ -53,13 +53,13 @@ export function writeCompletedTurnReceipts(inputs, options = {}) {
   return withStoreLock(normalized[0], options, (privateDirectory, database) => {
     const store = readStore(normalized[0], options, privateDirectory);
     const chains = originChains(normalized);
-    const marks = readPublishedMarks(database, chains, store);
+    const skips = plannedSkips(database, chains, store);
     let changed = false;
     const receipts = normalized.map((input, index) => {
       const existing = store.receipts.find((receipt) => samePair(receipt, input));
       if (existing) return { ...existing };
       // Older than the retained window but already published: do not publish it again.
-      if (marks.has(input.originSessionId) && chains.get(input.originSessionId).indexes.indexOf(index) < marks.get(input.originSessionId)) return null;
+      if (chains.get(input.originSessionId).indexes.indexOf(index) < skips.get(input.originSessionId)) return null;
       const receipt = {
         schema_version: COMPLETED_TURN_RECEIPT_SCHEMA_VERSION,
         host: 'claude',
@@ -82,7 +82,7 @@ export function writeCompletedTurnReceipts(inputs, options = {}) {
     });
     if (changed) writeStore(store, normalized[0], options, privateDirectory);
     // Recorded after the store file is replaced; a failure before this point records nothing.
-    writePublishedMarks(database, chains, store.next_sequence);
+    writePublishedMarks(database, chains, store, receipts, normalized);
     return receipts;
   });
 }
@@ -101,7 +101,7 @@ function originChains(inputs) {
   inputs.forEach((input, index) => {
     const chain = chains.get(input.originSessionId) ?? { indexes: [], identities: [] };
     chain.indexes.push(index);
-    chain.identities.push(`${input.userSha256}\0${input.assistantSha256}`);
+    chain.identities.push(pairIdentity(input.userSha256, input.assistantSha256));
     chains.set(input.originSessionId, chain);
   });
   return chains;
@@ -111,31 +111,72 @@ function chainDigest(identities, count) {
   return sha256(identities.slice(0, count).join('\n'));
 }
 
-/** origin -> number of leading batch pairs already published (only origins whose mark still matches). */
-function readPublishedMarks(database, chains, store) {
+/**
+ * origin -> number of leading batch pairs that were published earlier and have left the window. They are not published
+ * again. The count comes from the origin's mark when the mark still describes this store; otherwise from the store: the
+ * pairs before the oldest retained pair of this origin are older than the window (publishing them would push the
+ * retained ones out and put old turns after newer ones). With nothing retained or nothing evicted the count is 0.
+ */
+function plannedSkips(database, chains, store) {
   database.exec(`CREATE TABLE IF NOT EXISTS published (
     origin_session_id TEXT PRIMARY KEY, count INTEGER NOT NULL, chain_sha256 TEXT NOT NULL,
-    next_sequence INTEGER NOT NULL, updated_at INTEGER NOT NULL)`);
-  const select = database.prepare('SELECT count, chain_sha256, next_sequence FROM published WHERE origin_session_id = ?');
-  const marks = new Map();
+    next_sequence INTEGER NOT NULL, last_sequence INTEGER NOT NULL, last_pair TEXT NOT NULL, updated_at INTEGER NOT NULL)`);
+  const select = database.prepare('SELECT count, chain_sha256, next_sequence, last_sequence, last_pair FROM published WHERE origin_session_id = ?');
+  const skips = new Map();
   for (const [origin, chain] of chains) {
     const row = select.get(origin);
-    if (!row || row.count > chain.identities.length || store.next_sequence < row.next_sequence) continue;
-    if (chainDigest(chain.identities, row.count) === row.chain_sha256) marks.set(origin, row.count);
+    if (row && markDescribesStore(row, chain, origin, store)) {
+      skips.set(origin, row.count);
+      continue;
+    }
+    let skip = 0;
+    if (store.history_floor > 1) {
+      for (const receipt of store.receipts) {
+        if (receipt.origin_session_id !== origin) continue;
+        const at = chain.identities.indexOf(pairIdentity(receipt.user_sha256, receipt.assistant_sha256));
+        if (at >= 0) { skip = at; break; }
+      }
+    }
+    skips.set(origin, skip);
   }
-  return marks;
+  return skips;
 }
 
-function writePublishedMarks(database, chains, nextSequence) {
+function pairIdentity(userSha256, assistantSha256) { return `${userSha256}\0${assistantSha256}`; }
+
+function markDescribesStore(row, chain, origin, store) {
+  if (row.count > chain.identities.length || store.next_sequence < row.next_sequence ||
+    store.receipts.length === 0 || row.last_sequence >= store.next_sequence) return false;
+  // The last pair the mark published must still sit at its sequence, else the store was replaced or cleared.
+  if (row.last_sequence >= store.history_floor) {
+    const last = store.receipts[row.last_sequence - store.history_floor];
+    if (!last || last.origin_session_id !== origin || pairIdentity(last.user_sha256, last.assistant_sha256) !== row.last_pair) return false;
+  }
+  return chainDigest(chain.identities, row.count) === row.chain_sha256;
+}
+
+function writePublishedMarks(database, chains, store, receipts, inputs) {
+  const read = database.prepare('SELECT last_sequence, last_pair FROM published WHERE origin_session_id = ?');
   const upsert = database.prepare(
-    `INSERT INTO published (origin_session_id, count, chain_sha256, next_sequence, updated_at)
-     VALUES (?, ?, ?, ?, ?)
+    `INSERT INTO published (origin_session_id, count, chain_sha256, next_sequence, last_sequence, last_pair, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(origin_session_id) DO UPDATE SET count = excluded.count, chain_sha256 = excluded.chain_sha256,
-       next_sequence = excluded.next_sequence, updated_at = excluded.updated_at`,
+       next_sequence = excluded.next_sequence, last_sequence = excluded.last_sequence, last_pair = excluded.last_pair,
+       updated_at = excluded.updated_at`,
   );
   const now = Date.now();
   for (const [origin, chain] of chains) {
-    upsert.run(origin, chain.identities.length, chainDigest(chain.identities, chain.identities.length), nextSequence, now);
+    // The newest pair of this origin that has a receipt in this batch; if every one left the window, keep the old one.
+    let last = null;
+    for (let at = chain.indexes.length - 1; at >= 0 && !last; at--) {
+      const receipt = receipts[chain.indexes[at]];
+      if (receipt) last = { sequence: receipt.sequence, pair: pairIdentity(receipt.user_sha256, receipt.assistant_sha256) };
+    }
+    const old = read.get(origin);
+    if (!last && old) last = { sequence: old.last_sequence, pair: old.last_pair };
+    if (!last) continue;
+    upsert.run(origin, chain.identities.length, chainDigest(chain.identities, chain.identities.length),
+      store.next_sequence, last.sequence, last.pair, now);
   }
   database.exec(`DELETE FROM published WHERE origin_session_id NOT IN
     (SELECT origin_session_id FROM published ORDER BY updated_at DESC, origin_session_id LIMIT ${PUBLISHED_MARK_LIMIT})`);

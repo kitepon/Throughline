@@ -400,10 +400,15 @@ test('completed turn receipt: a rewritten chain publishes again, and a store beh
     writeCompletedTurnReceipts(turns(300), { storePath: box.storePath });
     const before = JSON.parse(readFileSync(box.storePath, 'utf8'));
 
-    // Turn 10 (already evicted) was rewritten: the chain no longer matches, so pairs outside the window are new.
+    // Turn 10 (already evicted) was rewritten: it cannot go back into the window, so nothing is published.
     writeCompletedTurnReceipts(turns(300, 9), { storePath: box.storePath });
+    assert.deepEqual(JSON.parse(readFileSync(box.storePath, 'utf8')), before);
+
+    // Turn 290 (inside the window) was rewritten: only that pair is new, in order after the others.
+    writeCompletedTurnReceipts(turns(300, 289), { storePath: box.storePath });
     const rewritten = JSON.parse(readFileSync(box.storePath, 'utf8'));
-    assert.ok(rewritten.next_sequence > before.next_sequence);
+    assert.equal(rewritten.next_sequence, before.next_sequence + 1);
+    assert.equal(rewritten.receipts.at(-1).sequence, before.next_sequence);
 
     // A store that was removed has a lower next_sequence than the mark: publish what the window can hold again.
     rmSync(box.storePath);
@@ -428,6 +433,41 @@ test('completed turn receipt: published marks are bounded and a dropped mark onl
     } finally {
       marks.close();
     }
+  } finally {
+    rmSync(box.root, { recursive: true, force: true });
+  }
+});
+
+test('completed turn receipt: with no mark (upgrade, restore) the retained receipts bound what is evicted and nothing cascades', () => {
+  const box = sandbox();
+  try {
+    const turns = (n) => Array.from({ length: n }, (_, i) => input(i + 1));
+    writeCompletedTurnReceipts(turns(300), { storePath: box.storePath });
+    const before = JSON.parse(readFileSync(box.storePath, 'utf8'));
+    rmSync(`${box.storePath}.lock.sqlite`);
+    writeCompletedTurnReceipts(turns(300), { storePath: box.storePath });
+    assert.deepEqual(JSON.parse(readFileSync(box.storePath, 'utf8')), before);
+    // The first Stop after that already seeds the mark again.
+    writeCompletedTurnReceipts(turns(301), { storePath: box.storePath });
+    assert.equal(JSON.parse(readFileSync(box.storePath, 'utf8')).next_sequence, before.next_sequence + 1);
+  } finally {
+    rmSync(box.root, { recursive: true, force: true });
+  }
+});
+
+test('completed turn receipt: a mark is ignored when its last pair is no longer at its sequence', () => {
+  const box = sandbox();
+  try {
+    const turns = (n, origin) => Array.from({ length: n }, (_, i) => ({ ...input(i + 1), originSessionId: origin }));
+    writeCompletedTurnReceipts(turns(300, 'a'), { storePath: box.storePath });
+    // The store is replaced by another one that advanced past the mark, holding only another origin.
+    rmSync(box.storePath);
+    writeCompletedTurnReceipts(turns(400, 'b'), { storePath: box.storePath });
+    const other = JSON.parse(readFileSync(box.storePath, 'utf8'));
+    assert.ok(other.next_sequence > 300);
+    const receipts = writeCompletedTurnReceipts(turns(300, 'a'), { storePath: box.storePath });
+    assert.ok(receipts.filter(Boolean).length > 0);
+    assert.ok(JSON.parse(readFileSync(box.storePath, 'utf8')).receipts.some((receipt) => receipt.origin_session_id === 'a'));
   } finally {
     rmSync(box.root, { recursive: true, force: true });
   }
