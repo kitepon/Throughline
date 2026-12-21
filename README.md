@@ -874,7 +874,7 @@ entry to the `tasks` array yourself:
 | `THROUGHLINE_CODEX_CLI_BIN` | Codex CLI used by the L1 summarizer; blank means the default | A path |
 | `THROUGHLINE_CODEX_APP_SERVER_BIN` | Codex binary used by the Codex diagnostic smoke commands; blank means `codex` | A path |
 
-Values are trimmed and case-insensitive. A switch that is set to anything else is ignored and reported in `~/.throughline/logs/hook-failures.log` and on stderr as `ENV_SWITCH_INVALID`; a hook never fails because of it.
+Values are trimmed and case-insensitive. A switch that is set to anything else is ignored and reported in `<THROUGHLINE_HOME>/logs/hook-failures.log` (default `~/.throughline/logs/hook-failures.log`) and on stderr as `ENV_SWITCH_INVALID`; a hook never fails because of it.
 
 ## Commands
 

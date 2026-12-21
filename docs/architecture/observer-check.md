@@ -2,7 +2,7 @@
 
 `throughline observer-check --json` は、複数projectの完了sourceが前回から変わったかを一回の呼出しで判定する。request/resultの形は [observer-check.schema.json](../observer-check.schema.json)（v1）。既存の `observer-read` / `observer-wait` のread・wait・cursor・本文投影は変わらない。consumer側の順序・分割・保存と、runnerの供給はproduct外の責任である。
 
-対応host: Claude Code / Codex / Grok / Cursor / Antigravity CLI（`src/hosts/`、Antigravityは `antigravity-hook stop` と `~/.gemini/config/hooks.json`、詳細は [antigravity-capture.md](antigravity-capture.md)）。完了sourceの確認対象はClaude receiptとCodex rolloutで。
+対応host: Claude Code / Codex / Grok / Cursor / Antigravity CLI（`src/hosts/`、Antigravityは `antigravity-hook stop` と `~/.gemini/config/hooks.json`、詳細は [antigravity-capture.md](antigravity-capture.md)）。完了sourceの確認対象はClaude receiptとCodex rolloutである。
 
 ## 構成
 

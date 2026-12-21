@@ -667,9 +667,9 @@ export async function run(args = []) {
 
   if (uninstall) {
     for (const [key, groups] of Object.entries(existingHooks)) {
-      existingHooks[key] = groups.filter(group =>
-        !(group.hooks ?? []).some(h => scSet.has(h.command))
-      );
+      existingHooks[key] = groups
+        .map(group => ({ ...group, hooks: (group.hooks ?? []).filter(h => !scSet.has(h.command)) }))
+        .filter(group => group.hooks.length > 0);
       if (existingHooks[key].length === 0) delete existingHooks[key];
     }
 
