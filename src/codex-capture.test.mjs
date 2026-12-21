@@ -697,7 +697,7 @@ test('rolloutの場所のヒントは、CODEX_HOME/sessions の中のその thre
 test('カーソルを使う増分captureは、どの切り方・変わり方でも、毎回全部入れ直した時と同じDBになる', () => {
   const threadId = '019dfaba-f87e-7f41-a144-d5ca7c6dd7f9';
   const turn = (n, extra = []) => [
-    event('task_started'), event('user_message', { message: `依頼${n}` }),
+    event('task_started'), event('user_message', { message: `依頼${n} \uFFFD` }), // U+FFFD is ordinary text: real rollouts carry it and the cursor must still be used
     ...toolCall(`call-${n}a`, `{"cmd":"echo ${n}"}`, `out${n}`), ...extra,
     responseItem({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: `答え${n}` }] }),
     event('task_complete'),
