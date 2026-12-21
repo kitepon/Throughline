@@ -15,6 +15,7 @@ import {
   writeCompletedTurnReceipts,
 } from './completed-turn-receipts.mjs';
 import { seedCompletedTurnReceiptStore } from './completed-turn-receipts-test-fixture.mjs';
+import { DatabaseSync } from 'node:sqlite';
 import { verifyWindowsPrivateAcl } from './os/windows-acl-test-helper.mjs';
 
 function sandbox() {
@@ -362,6 +363,111 @@ test('completed turn receipt: Windows batch validates ACLs once and preserves th
     assert.throws(() => writeCompletedTurnReceipts([input(74), input(75)], options), /ACL verification failed/);
     assert.equal(readFileSync(box.storePath, 'utf8'), before);
     assert.equal(readdirSync(dirname(box.storePath)).filter((name) => name.endsWith('.tmp')).length, 0);
+  } finally {
+    rmSync(box.root, { recursive: true, force: true });
+  }
+});
+
+test('completed turn receipt: a session past the 256-receipt window does not republish evicted turns on every Stop', () => {
+  const box = sandbox();
+  try {
+    const turns = (n) => Array.from({ length: n }, (_, i) => input(i + 1));
+    writeCompletedTurnReceipts(turns(300), { storePath: box.storePath });
+    const first = JSON.parse(readFileSync(box.storePath, 'utf8'));
+    assert.equal(first.receipts.length, COMPLETED_TURN_RECEIPT_LIMIT);
+
+    // A Stop with no new turn changes nothing.
+    const retry = writeCompletedTurnReceipts(turns(300), { storePath: box.storePath });
+    assert.deepEqual(JSON.parse(readFileSync(box.storePath, 'utf8')), first);
+    assert.equal(retry.filter(Boolean).length, COMPLETED_TURN_RECEIPT_LIMIT);
+
+    // One new turn adds exactly one receipt.
+    writeCompletedTurnReceipts(turns(301), { storePath: box.storePath });
+    const next = JSON.parse(readFileSync(box.storePath, 'utf8'));
+    assert.equal(next.next_sequence, first.next_sequence + 1);
+    assert.equal(next.receipts.at(-1).sequence, first.next_sequence);
+  } finally {
+    rmSync(box.root, { recursive: true, force: true });
+  }
+});
+
+test('completed turn receipt: a rewritten chain publishes again, and a store behind its mark publishes again', () => {
+  const box = sandbox();
+  try {
+    const turns = (n, edit = -1) => Array.from({ length: n }, (_, i) => ({
+      ...input(i + 1), assistantBody: i === edit ? 'rewritten' : `assistant ${i + 1}`,
+    }));
+    writeCompletedTurnReceipts(turns(300), { storePath: box.storePath });
+    const before = JSON.parse(readFileSync(box.storePath, 'utf8'));
+
+    // Turn 10 (already evicted) was rewritten: it cannot go back into the window, so nothing is published.
+    writeCompletedTurnReceipts(turns(300, 9), { storePath: box.storePath });
+    assert.deepEqual(JSON.parse(readFileSync(box.storePath, 'utf8')), before);
+
+    // Turn 290 (inside the window) was rewritten: only that pair is new, in order after the others.
+    writeCompletedTurnReceipts(turns(300, 289), { storePath: box.storePath });
+    const rewritten = JSON.parse(readFileSync(box.storePath, 'utf8'));
+    assert.equal(rewritten.next_sequence, before.next_sequence + 1);
+    assert.equal(rewritten.receipts.at(-1).sequence, before.next_sequence);
+
+    // A store that was removed has a lower next_sequence than the mark: publish what the window can hold again.
+    rmSync(box.storePath);
+    const receipts = writeCompletedTurnReceipts(turns(300, 9), { storePath: box.storePath });
+    assert.equal(receipts.length, 300);
+    assert.equal(receipts.filter(Boolean).length, 300);
+    assert.equal(JSON.parse(readFileSync(box.storePath, 'utf8')).receipts.length, COMPLETED_TURN_RECEIPT_LIMIT);
+  } finally {
+    rmSync(box.root, { recursive: true, force: true });
+  }
+});
+
+test('completed turn receipt: published marks are bounded and a dropped mark only costs a republish', () => {
+  const box = sandbox();
+  try {
+    for (let n = 0; n < 70; n++) {
+      writeCompletedTurnReceipt({ ...input(1), originSessionId: `origin-${n}` }, { storePath: box.storePath });
+    }
+    const marks = new DatabaseSync(`${box.storePath}.lock.sqlite`);
+    try {
+      assert.equal(marks.prepare('SELECT count(*) AS n FROM published').get().n, 64);
+    } finally {
+      marks.close();
+    }
+  } finally {
+    rmSync(box.root, { recursive: true, force: true });
+  }
+});
+
+test('completed turn receipt: with no mark (upgrade, restore) the retained receipts bound what is evicted and nothing cascades', () => {
+  const box = sandbox();
+  try {
+    const turns = (n) => Array.from({ length: n }, (_, i) => input(i + 1));
+    writeCompletedTurnReceipts(turns(300), { storePath: box.storePath });
+    const before = JSON.parse(readFileSync(box.storePath, 'utf8'));
+    rmSync(`${box.storePath}.lock.sqlite`);
+    writeCompletedTurnReceipts(turns(300), { storePath: box.storePath });
+    assert.deepEqual(JSON.parse(readFileSync(box.storePath, 'utf8')), before);
+    // The first Stop after that already seeds the mark again.
+    writeCompletedTurnReceipts(turns(301), { storePath: box.storePath });
+    assert.equal(JSON.parse(readFileSync(box.storePath, 'utf8')).next_sequence, before.next_sequence + 1);
+  } finally {
+    rmSync(box.root, { recursive: true, force: true });
+  }
+});
+
+test('completed turn receipt: a mark is ignored when its last pair is no longer at its sequence', () => {
+  const box = sandbox();
+  try {
+    const turns = (n, origin) => Array.from({ length: n }, (_, i) => ({ ...input(i + 1), originSessionId: origin }));
+    writeCompletedTurnReceipts(turns(300, 'a'), { storePath: box.storePath });
+    // The store is replaced by another one that advanced past the mark, holding only another origin.
+    rmSync(box.storePath);
+    writeCompletedTurnReceipts(turns(400, 'b'), { storePath: box.storePath });
+    const other = JSON.parse(readFileSync(box.storePath, 'utf8'));
+    assert.ok(other.next_sequence > 300);
+    const receipts = writeCompletedTurnReceipts(turns(300, 'a'), { storePath: box.storePath });
+    assert.ok(receipts.filter(Boolean).length > 0);
+    assert.ok(JSON.parse(readFileSync(box.storePath, 'utf8')).receipts.some((receipt) => receipt.origin_session_id === 'a'));
   } finally {
     rmSync(box.root, { recursive: true, force: true });
   }

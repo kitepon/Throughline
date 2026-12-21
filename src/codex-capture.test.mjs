@@ -1,8 +1,8 @@
 import './test-env.mjs'; // keeps a direct `node --test` off the seat's live data roots (ADR 0078 follow-up)
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
@@ -609,6 +609,88 @@ test('rolloutに時刻の無いL3の行は、再captureしても最初に取り�
     assert.equal(db.prepare('SELECT created_at FROM details').get().created_at, 1000);
   } finally {
     db.close(); rmSync(home, { recursive: true, force: true }); rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test('L2の再captureは、どの変わり方でも、全部入れ直した時と同じ中身と並びになり、変わらない先頭の行は書き直さない', () => {
+  const threadId = '019dfaba-f87e-7f41-a144-d5ca7c6dd7f9';
+  const turn = (message, answer) => [
+    event('task_started'), event('user_message', { message }), event('agent_message', { message: answer }), event('task_complete'),
+  ];
+  const base = [...turn('一つ目', '答え1'), ...turn('二つ目', '答え2')];
+  const cases = {
+    '末尾へターンが増えた': { next: [...base, ...turn('三つ目', '答え3')], kept: 4 },
+    '途中の本文が変わった': { next: [...turn('一つ目', '答え1改'), ...turn('二つ目', '答え2')], kept: 1 },
+    '最後のターンが巻き戻された': { next: [...base, event('thread_rolled_back', { num_turns: 1 })], kept: 2 },
+    '全部無くなった': { next: [event('task_started'), event('task_complete')], kept: 0 },
+  };
+  const bodies = (db) => db.prepare(
+    'SELECT origin_session_id, turn_number, role, text, token_count, created_at FROM bodies ORDER BY id',
+  ).all().map((row) => ({ ...row }));
+  for (const [name, { next, kept }] of Object.entries(cases)) {
+    const home = mkdtempSync(join(tmpdir(), 'tl-codex-incr-'));
+    const project = mkdtempSync(join(tmpdir(), 'tl-codex-project-'));
+    const db = makeDbWithSourceIndex();
+    const fresh = makeDbWithSourceIndex();
+    try {
+      const rollout = writeRollout(home, { id: threadId, cwd: project, events: base });
+      captureCodexRolloutToDb(db, { threadId, codexHome: home, projectPath: project, now: 1 });
+      const idsBefore = db.prepare('SELECT id FROM bodies ORDER BY id').all().map((row) => row.id);
+      assert.equal(idsBefore.length, 4, name);
+
+      writeRolloutRows(rollout, [sessionMeta(threadId, project), ...next]);
+      captureCodexRolloutToDb(db, { threadId, codexHome: home, projectPath: project, now: 2 });
+      captureCodexRolloutToDb(fresh, { threadId, codexHome: home, projectPath: project, now: 2 });
+
+      assert.deepEqual(bodies(db), bodies(fresh), name);
+      const idsAfter = db.prepare('SELECT id FROM bodies ORDER BY id').all().map((row) => row.id);
+      assert.deepEqual(idsAfter.slice(0, kept), idsBefore.slice(0, kept), name);
+    } finally {
+      db.close(); fresh.close();
+      rmSync(home, { recursive: true, force: true }); rmSync(project, { recursive: true, force: true });
+    }
+  }
+});
+
+test('rolloutの場所のヒントは、CODEX_HOME/sessions の中のその thread の rollout だけを受け入れる', () => {
+  const threadId = '019dfaba-f87e-7f41-a144-d5ca7c6dd7f9';
+  const home = mkdtempSync(join(tmpdir(), 'tl-codex-hint-'));
+  const outside = mkdtempSync(join(tmpdir(), 'tl-codex-outside-'));
+  const project = mkdtempSync(join(tmpdir(), 'tl-codex-project-'));
+  const db = makeDbWithSourceIndex();
+  try {
+    const rollout = writeRollout(home, { id: threadId, cwd: project, events: [
+      event('task_started'), event('user_message', { message: '本物' }), event('task_complete'),
+    ] });
+    const name = basename(rollout);
+    // sessions の外に、同じ名前で別の中身の rollout を置く。
+    const forged = join(outside, name);
+    writeRolloutRows(forged, [sessionMeta(threadId, project), event('task_started'), event('user_message', { message: '偽物' }), event('task_complete')]);
+    // sessions の中から外への symlink。
+    const link = join(home, 'sessions', '2026', '05', '06', 'rollout-2026-05-06T09-40-50-019dfaba-f87e-7f41-a144-d5ca7c6dd7f8.jsonl');
+    if (process.platform !== 'win32') symlinkSync(forged, link); // creating a symlink needs a privilege on Windows
+    const hints = {
+      accepted: [rollout],
+      outside: [forged, '本物'],
+      traversal: [join(home, 'sessions', '..', '..', basename(outside), name), '本物'],
+      symlinkOut: [link, '本物'],
+      otherThread: [link.replace('f8.jsonl', 'f9.jsonl'), '本物'],
+      notAString: [{ path: rollout }, '本物'],
+    };
+    for (const [label, [hint]] of Object.entries(hints)) {
+      const fresh = makeDbWithSourceIndex();
+      try {
+        const result = captureCodexRolloutToDb(fresh, { threadId, codexHome: home, projectPath: project, rolloutPathHint: hint });
+        assert.equal(result.status, 'captured', label);
+        assert.equal(realpathSync(result.rolloutPath), realpathSync(rollout), label);
+        assert.match(fresh.prepare('SELECT text FROM bodies').get().text, /本物/, label);
+      } finally {
+        fresh.close();
+      }
+    }
+  } finally {
+    db.close();
+    for (const dir of [home, outside, project]) rmSync(dir, { recursive: true, force: true });
   }
 });
 

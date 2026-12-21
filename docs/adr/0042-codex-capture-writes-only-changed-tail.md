@@ -32,8 +32,8 @@ rollout は追記で伸びる。普通の hook の間で変わるのは、L3 の
    `uq_details_source` と `INSERT OR IGNORE` が捨てるので、先に除く。
 3. rollout に時刻が無い行は、取り込んだ時刻が `created_at` に入る。その行は `created_at` を比べず、
    最初に取り込んだ時刻のまま残す。0.16.4 までは、取り込むたびにその時の時刻へ変わっていた。
-4. `bodies` は、今までどおり全部消して入れ直す。会話の本文は小さい（上の会話で 98 行・約 7.7 万字）。
-   `skeletons`（L1）の扱いも変えない。
+4. `bodies` も `details` と同じく、変わっていない先頭の行を残し、最初に食い違った行から後ろだけを書く（ADR 0079）。
+   `skeletons`（L1）の扱いは変えない。
 5. `getDb()` は、開いた接続へ `PRAGMA journal_size_limit = 67108864`（64MB）を設定する。WAL が使い直された
    後の最初の commit で、SQLite がファイルを 64MB まで切り詰める。切り詰めに失敗しても、SQLite はその
    失敗を無視して書き込みを続ける。

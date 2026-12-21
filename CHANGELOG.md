@@ -29,6 +29,8 @@ shipped to npm but were not individually tagged on GitHub.
 - Removed the unused `src/codex-auto-refresh.mjs`, the retired repo-root `install.mjs` and the stale architecture diagram files; `docs/architecture/*` is rewritten as the present-tense five-host description; README (EN/JA) documents the always-registered Codex `PreCompact(auto)` hook and the environment variables.
 - Removed the one-off review ledger `docs/architecture/unread-ledger.md`, `file-inventory.json` and the work-in-progress note in `current-continuation.md`.
 - `throughline uninstall` for Claude Code now removes only Throughline hooks inside a shared hook group, so another tool's hook in the same group stays (Codex and Cursor already did this). Also completed a cut-off sentence in `docs/architecture/observer-check.md` and named `<THROUGHLINE_HOME>` for `hook-failures.log` in the README.
+- Codex `PostToolUse` / `UserPromptSubmit` no longer walk every rollout, read the rollout twice or rewrite all `bodies` on each tool call: the hook uses its payload `transcript_path` when it is that thread's rollout inside `CODEX_HOME/sessions`, takes usage from the same parse, and writes only the changed tail of `bodies` (ADR 0079).
+- Claude sessions past 256 turns no longer re-publish evicted turn receipts on every Stop, so `observer-read --after-cursor` no longer falls back to `resync_required` each time; a published-through mark per origin lives in the receipt lock database (ADR 0079).
 
 ## [0.24.1] - 2026-12-17
 

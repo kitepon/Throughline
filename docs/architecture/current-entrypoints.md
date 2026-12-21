@@ -122,7 +122,7 @@ flowchart TD
 | [turn-backfill](../../src/turn-backfill.mjs):backfillBodies/captureInFlightTurn | 完了pairは最後の断片番号で保存。Grok書換は内容比較と世代番号。in-flightは途中本文/L3を別transactionで保存 | 捕捉済み断片は冪等。in-flight保存を完了receiptへ補完しない |
 | [transcript-reader](../../src/transcript-reader.mjs):readTranscript/getLogicalTurnGroups/readLatestLogicalTurnCompletions | hostメタと注入を除外し、queued/forwarded入力を結合、最後の非junk assistantを代表にする | 完了群・最新/前回群・L3抽出は別返却 |
 | 同:readRawEntries/sliceCurrentTurnEntries/sliceInFlightTurnEntries/extractDetailBlocks | tool/thinking/image/attachmentのkind/source_idを作る。途中JSON行を無視、制御列を正規化 | source_idとoriginを保持。thinkingはL3であり通常pushへ混ぜない |
-| [receipt](../../src/completed-turn-receipts.mjs):writeCompletedTurnReceipt(s)/readCompletedTurnReceiptSnapshot | project正規化SHA、origin+user/assistant hashで冪等。256件上限・history floor・連続sequence。読取は新規file作成なし | 全入力検証→1projectのlock→temp/ACL→rename。lock60秒、finallyでrollback/close/temp除去。置換後の検証失敗は結果不明の余地を残す |
+| [receipt](../../src/completed-turn-receipts.mjs):writeCompletedTurnReceipt(s)/readCompletedTurnReceiptSnapshot | project正規化SHA、origin+user/assistant hashで冪等。256件上限・history floor・連続sequence。origin別のpublished-through印（lock DBの`published`表）で、窓から出た既発行pairを再発行しない（ADR 0079）。読取は新規file作成なし | 全入力検証→1projectのlock→temp/ACL→rename。lock60秒、finallyでrollback/close/temp除去。置換後の検証失敗は結果不明の余地を残す |
 | [L1 backend](../../src/haiku-summarizer.mjs):summarizeToL1/resolveL1Ratio | model/effort/ratioを解釈、再帰guard。Claude-primaryとCodex-primaryで失敗契約が異なる | Codex-primary失敗は明示。Claude-primaryは既存のfallback順 |
 | [state](../../src/state-file.mjs):writeSessionState/readAllSessionStates/snapshotStateMtimes | monitor用私有state。読取で壊れたJSON/24h超を削除、15分でstale。snapshotはmtime取得 | 読取にcleanup副作用がある |
 
@@ -171,7 +171,7 @@ Codexの引数/payload/通常処理例外は、別processによる固定aggregat
 | file/関数 | 責任/状態/返却 |
 | --- | --- |
 | [cli/codex-hook](../../src/cli/codex-hook.mjs):run/captureCodexHookSession/runCodexStopHook/runCodexUserPromptSubmitHook/runCodexPostToolUseHook/codexHookFailureCode | stdin EOFと引数を解析。sidecar guard、identity、capture、monitor、StopだけL1。結果の `autoRefresh` は常に無効を示す。読む呼び出し元はなく、AGENTS.md の戻り値規約と揃えて残している。規約を改めるときに一緒に削除する。pre-compactのcontinue=falseは停止返答でexit0、背景完了とは別 |
-| [codex-capture](../../src/codex-capture.mjs):captureCodexRolloutToDb/buildBodyRowsFromActiveTurns/buildDetailRowsFromActiveTurns/syncDetailRows | thread/project対象、移動contextの確認、DB transaction、detail source_id冪等/時刻保持。identityの旧import面を再export |
+| [codex-capture](../../src/codex-capture.mjs):captureCodexRolloutToDb/buildBodyRowsFromActiveTurns/buildDetailRowsFromActiveTurns/syncDetailRows | thread/project対象（payloadのtranscript_pathはCODEX_HOME/sessions内の同thread rolloutだけを採用）、移動contextの確認、DB transaction、bodies/detailsは変わった所から後ろだけ書く、detail source_id冪等/時刻保持。parse結果をusageへ渡し、rolloutを1回だけ読む。identityの旧import面を再export |
 | [rollout-memory](../../src/codex-rollout-memory.mjs):parseCodexRolloutFile/buildCodexRolloutTrimSource/inspectCodexPlannedRollbackRestoreSafety/compactCodexInternalContext | corrupt行を数えて継続、task/rollback/synthetic group、tool詳細、注入developer文脈の識別、内部goal定型文の圧縮。restore riskは診断として返し、実reloadの安全は保証しない。active turnとcompletedAt、includeInFlightTurnの差を維持 |
 | [thread-index](../../src/codex-thread-index.mjs):listCodexThreadCandidates/findCodexThreadCandidate/readSessionIndex | rollout再帰探索、先頭metadata最大64KiB、mtime順・project同一又は子孫のthread。壊れたindex行は無視、file fdはfinally close |
 | [thread-identity](../../src/codex-thread-identity.mjs):resolveCodexThreadIdentity | 明示引数→THROUGHLINE_CODEX_THREAD_ID→CODEX_THREAD_ID。hookはpayload識別子をenvより優先する |

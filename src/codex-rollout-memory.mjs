@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 
 import { defaultCodexHome, findCodexThreadCandidate } from './codex-thread-index.mjs';
 import { estimateTokens } from './token-estimator.mjs';
+import { createCodexUsageTracker } from './codex-usage-tracker.mjs';
 
 const DEFAULT_PREVIEW_MAX_CHARS = 8_000;
 const MAX_ENTRY_CHARS = 900;
@@ -58,6 +59,7 @@ export function parseCodexRolloutFile(
   let pendingMessages = [];
   let pendingDetails = [];
   const toolNameByCallId = new Map();
+  const usageTracker = createCodexUsageTracker();
   const compactedReplacementUserTexts = new Map();
   const rolledBackUserTexts = new Map();
   const resurrectedUserTexts = new Map();
@@ -93,6 +95,7 @@ export function parseCodexRolloutFile(
       stats.corruptRows++;
       continue;
     }
+    usageTracker.accept(row);
 
     const payload = row?.payload;
     if (row?.type === 'compacted') {
@@ -297,6 +300,7 @@ export function parseCodexRolloutFile(
   return compactNullish({
     activeTurnCount: activeTurns.length,
     activeTurns,
+    latestUsage: usageTracker.latest,
     entries: activeTurns.flatMap((turn) =>
       turn.messages.map((message) => ({
         ...message,
