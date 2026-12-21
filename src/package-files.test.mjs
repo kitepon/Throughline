@@ -14,6 +14,8 @@ test('npm package files include Claude and Codex agent surfaces', () => {
     'docs/',
     'rag/',
     'CHANGELOG.md',
+    'CONTRIBUTING.md',
+    'SECURITY.md',
     'README.md',
     'LICENSE',
   ]);

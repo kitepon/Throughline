@@ -23,6 +23,7 @@ shipped to npm but were not individually tagged on GitHub.
 - The local failure page has a viewport meta, wraps long values, keeps the recovery links first on narrow screens, drops the BellTeam seat words, explains the common reason codes, and points to `status --operation <id> --json`. `auto-handoff status --operation <unknown>` says the id was not found in text mode (exit code and JSON unchanged).
 - `doctor` checks Node.js >= 22.13 like `package.json`; `install` prints the Antigravity hook and no longer says "factory hook".
 - README: install steps come before the automatic-continuation sections, the taglines and install/uninstall rows name all five hosts, the Commands tables are no longer split, and README.ja.md gains Antigravity and the storage, harness-entries, migrate, factory-diagnostics and observer rows.
+- README (EN/JA): a one-line quick-links bar under the language switch, a tighter opening pitch with the five hosts named, and an attribution line; added `SECURITY.md` (reporting address, supported versions, local-only boundary) and `CONTRIBUTING.md`, both shipped in the npm package.
 - Removed the one-off review ledger `docs/architecture/unread-ledger.md`, `file-inventory.json` and the work-in-progress note in `current-continuation.md`.
 
 ## [0.24.1] - 2026-12-17
