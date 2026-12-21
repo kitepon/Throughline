@@ -694,6 +694,65 @@ test('rolloutの場所のヒントは、CODEX_HOME/sessions の中のその thre
   }
 });
 
+test('カーソルを使う増分captureは、どの切り方・変わり方でも、毎回全部入れ直した時と同じDBになる', () => {
+  const threadId = '019dfaba-f87e-7f41-a144-d5ca7c6dd7f9';
+  const turn = (n, extra = []) => [
+    event('task_started'), event('user_message', { message: `依頼${n}` }),
+    ...toolCall(`call-${n}a`, `{"cmd":"echo ${n}"}`, `out${n}`), ...extra,
+    responseItem({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: `答え${n}` }] }),
+    event('task_complete'),
+  ];
+  const rollback = [event('thread_rolled_back', { num_turns: 1 })];
+  const steps = [
+    { rows: [...turn(1)] }, { rows: [...turn(1), ...turn(2)] },
+    { rows: [...turn(1), ...turn(2), ...turn(3)], partial: true },
+    { rows: [...turn(1), ...turn(2), ...turn(3), ...turn(4)] },
+    { rows: [...turn(1), ...turn(2), ...turn(3), ...turn(4)] },
+    { rows: [...turn(1), ...turn(2), ...turn(3), ...turn(4), ...rollback, ...turn(5)] },
+    { rows: [...turn(1), ...turn(2), ...turn(3), ...turn(4), ...rollback, ...turn(5), ...turn(6)] },
+    { rows: [...turn(1), ...turn(2)] }, // shrink
+    { rows: [...turn(1), ...turn(2), ...turn(7), ...turn(8)] },
+    { rows: [...turn(9), ...turn(2), ...turn(7), ...turn(8)] }, // head replaced
+  ];
+  const snapshot = (db) => ({
+    bodies: db.prepare('SELECT origin_session_id, turn_number, role, text, token_count, created_at FROM bodies ORDER BY id').all(),
+    details: detailSnapshot(db),
+    skeletons: db.prepare('SELECT turn_number, role, summary FROM skeletons ORDER BY id').all(),
+  });
+  const home = mkdtempSync(join(tmpdir(), 'tl-codex-cursor-'));
+  const project = mkdtempSync(join(tmpdir(), 'tl-codex-project-'));
+  const incr = makeDbWithSourceIndex();
+  let cursorUsed = 0;
+  let tailParses = 0;
+  try {
+    const rollout = writeRollout(home, { id: threadId, cwd: project, events: [] });
+    for (const [index, step] of steps.entries()) {
+      const rows = [sessionMeta(threadId, project), ...step.rows];
+      if (step.partial) {
+        // a hook can fire while the last line is still being written
+        writeFileSync(rollout, rows.map((row) => JSON.stringify(row)).join('\n') + '\n{"timestamp":"2026-05-06T00:40:5');
+      } else {
+        writeRolloutRows(rollout, rows);
+      }
+      const got = captureCodexRolloutToDb(incr, { threadId, codexHome: home, projectPath: project, now: 5 });
+      const full = makeDbWithSourceIndex();
+      const want = captureCodexRolloutToDb(full, { threadId, codexHome: home, projectPath: project, now: 5 });
+      assert.deepEqual(snapshot(incr), snapshot(full), `step ${index}`);
+      assert.equal(got.capturedTurns, want.capturedTurns, `step ${index} turns`);
+      assert.equal(got.capturedRows, want.capturedRows, `step ${index} rows`);
+      assert.equal(got.capturedDetails, want.capturedDetails, `step ${index} details`);
+      const cursor = incr.prepare('SELECT byte_offset FROM codex_capture_cursor').get();
+      if (cursor && cursor.byte_offset > 0) cursorUsed += 1;
+      if (got.parsedRollout?.tailOnly) tailParses += 1;
+      full.close();
+    }
+    assert.ok(tailParses >= 3, 'the tail parse must run for plain appends');
+    assert.ok(cursorUsed >= 5, 'the cursor must actually be written and used');
+  } finally {
+    incr.close(); rmSync(home, { recursive: true, force: true }); rmSync(project, { recursive: true, force: true });
+  }
+});
+
 function writeRollout(home, { id, cwd, events }) {
   const dir = join(home, 'sessions', '2026', '05', '06');
   mkdirSync(dir, { recursive: true });

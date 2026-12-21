@@ -88,7 +88,7 @@ export function writeCompletedTurnReceipts(inputs, options = {}) {
 }
 
 /**
- * Published-through watermark (ADR 0078). The store keeps only the latest 256 receipts, so a turn that left
+ * Published-through watermark (ADR 0079). The store keeps only the latest 256 receipts, so a turn that left
  * the window cannot be told from a never-published one. Per origin session, the lock database remembers how
  * many leading pairs of the chain were published and a digest of those pairs. A later Stop whose leading pairs
  * have the same digest does not publish the evicted ones again; a rewritten chain (rollback) or a store that

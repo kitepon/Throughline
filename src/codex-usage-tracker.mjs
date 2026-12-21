@@ -4,12 +4,16 @@ export const DEFAULT_CODEX_CONTEXT_WINDOW_SIZE = 200_000;
  * Folds rollout rows (in file order) into the latest token usage. One state machine serves both the
  * path-only reader (readLatestCodexUsage) and the capture parse, so a hook reads a rollout once.
  */
-export function createCodexUsageTracker() {
-  let latest = null;
-  let model = 'codex';
-  let provider = null;
-  let openTaskCount = 0;
+export function createCodexUsageTracker(initial = null) {
+  let latest = initial?.latest ?? null;
+  let model = initial?.model ?? 'codex';
+  let provider = initial?.provider ?? null;
+  let openTaskCount = initial?.openTaskCount ?? 0;
   return {
+    /** What a later tracker needs to continue from here (JSON-safe). */
+    state() {
+      return { latest, model, provider, openTaskCount };
+    },
     accept(row) {
       const payload = row?.payload;
       if (row?.type === 'session_meta') {

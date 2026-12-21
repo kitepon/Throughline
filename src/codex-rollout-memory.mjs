@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
 
 import { defaultCodexHome, findCodexThreadCandidate } from './codex-thread-index.mjs';
 import { estimateTokens } from './token-estimator.mjs';
@@ -48,9 +48,17 @@ export function buildCodexRolloutTrimSource({
   };
 }
 
+/** A tail parse met something that needs the whole file (a rollback row, or a tool output whose call is before the cursor). */
+export class CodexTailFallback extends Error {}
+
+/**
+ * resume = { offset, taskStarted, usageState } parses only bytes [offset, end) from the parser state of a quiescent
+ * boundary (no open turn, nothing pending, not after a rollback). The result then holds the turns after that boundary
+ * and is marked tailOnly. trackBoundaries adds `boundary`: the last quiescent boundary of this parse, if any.
+ */
 export function parseCodexRolloutFile(
   path,
-  { includeRestoreIndex = false, includeInFlightTurn = true } = {},
+  { includeRestoreIndex = false, includeInFlightTurn = true, resume = null, trackBoundaries = false } = {},
 ) {
   const activeTurns = [];
   let openTurn = null;
@@ -59,7 +67,8 @@ export function parseCodexRolloutFile(
   let pendingMessages = [];
   let pendingDetails = [];
   const toolNameByCallId = new Map();
-  const usageTracker = createCodexUsageTracker();
+  const usageTracker = createCodexUsageTracker(resume?.usageState ?? null);
+  let boundary = null;
   const compactedReplacementUserTexts = new Map();
   const rolledBackUserTexts = new Map();
   const resurrectedUserTexts = new Map();
@@ -84,8 +93,19 @@ export function parseCodexRolloutFile(
     skippedMessages: 0,
     inFlightTurnsExcluded: 0,
   };
+  if (resume) stats.taskStarted = resume.taskStarted;
 
-  for (const line of readFileSync(path, 'utf8').split('\n')) {
+  const text = resume ? readTail(path, resume.offset).toString('utf8') : readFileSync(path, 'utf8');
+  // Byte offsets come from summing line lengths; U+FFFD means invalid UTF-8 whose byte length is unknown, so no boundary then.
+  const canTrack = trackBoundaries && !text.includes('\uFFFD');
+  let lineEnd = resume ? resume.offset : 0;
+  for (let from = 0; from <= text.length; ) {
+    let to = text.indexOf('\n', from);
+    const terminated = to >= 0;
+    if (!terminated) to = text.length;
+    const line = text.slice(from, to);
+    if (canTrack) lineEnd += Buffer.byteLength(line) + 1;
+    from = to + 1;
     if (!line.trim()) continue;
     let row;
     try {
@@ -126,6 +146,9 @@ export function parseCodexRolloutFile(
         stats.injectedDeveloperMessages++;
       }
       const detail = responseItemToDetail(payload, row.timestamp, toolNameByCallId);
+      if (resume && detail?.kind === 'tool_output' && typeof payload.call_id === 'string' && !toolNameByCallId.has(payload.call_id)) {
+        throw new CodexTailFallback('tool output for a call before the cursor');
+      }
       if (detail) {
         if (detail.kind === 'tool_input') stats.toolInputs++;
         if (detail.kind === 'tool_output') stats.toolOutputs++;
@@ -199,10 +222,15 @@ export function parseCodexRolloutFile(
       stats.taskComplete++;
       if (openTurn) openTurn.completedAt = parseHostTimestamp(row.timestamp);
       openTurn = null;
+      if (canTrack && terminated && pendingMessages.length === 0 && pendingDetails.length === 0 &&
+          !postRollbackTurn && !afterRollback) {
+        boundary = { offset: lineEnd, turns: activeTurns.length, taskStarted: stats.taskStarted, usageState: usageTracker.state() };
+      }
       continue;
     }
 
     if (payload.type === 'thread_rolled_back') {
+      if (resume) throw new CodexTailFallback('rollback after the cursor');
       const count = Math.max(0, Number(payload.num_turns) || 0);
       stats.rollbackEvents++;
       stats.rolledBackTurns += count;
@@ -301,6 +329,8 @@ export function parseCodexRolloutFile(
     activeTurnCount: activeTurns.length,
     activeTurns,
     latestUsage: usageTracker.latest,
+    tailOnly: resume ? true : null,
+    boundary,
     entries: activeTurns.flatMap((turn) =>
       turn.messages.map((message) => ({
         ...message,
@@ -315,6 +345,23 @@ export function parseCodexRolloutFile(
         }
       : null,
   });
+}
+
+function readTail(path, offset) {
+  const fd = openSync(path, 'r');
+  try {
+    const size = fstatSync(fd).size;
+    const buffer = Buffer.allocUnsafe(Math.max(0, size - offset));
+    let read = 0;
+    while (read < buffer.length) {
+      const n = readSync(fd, buffer, read, buffer.length - read, offset + read);
+      if (n === 0) break;
+      read += n;
+    }
+    return buffer.subarray(0, read);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 export function inspectCodexPlannedRollbackRestoreSafety({ rolloutPath, rollbackTurns } = {}) {
