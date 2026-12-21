@@ -32,6 +32,7 @@ follow the appended bytes.
 
 ## Consequences
 
+- Boundary offsets are 0x0A byte positions in the Buffer a capture reads, decoded per line, so U+FFFD or any other text never disables the cursor (tested with a U+FFFD line).
 - Equivalence with a fresh full capture is tested over appends, a partial trailing line, a no-op capture, rollback, shrink and head replacement.
 - Not detected: an in-place edit between the anchors of an older rollout (Codex rewrites by replacement, which changes the inode or the anchors).
 - A downgrade ignores the table; an upgrade from 0.24.1/0.24.2-before-this-ADR has no cursor and takes the full path once.

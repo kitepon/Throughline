@@ -95,16 +95,18 @@ export function parseCodexRolloutFile(
   };
   if (resume) stats.taskStarted = resume.taskStarted;
 
-  const text = resume ? readTail(path, resume.offset).toString('utf8') : readFileSync(path, 'utf8');
-  // Byte offsets come from summing line lengths; U+FFFD means invalid UTF-8 whose byte length is unknown, so no boundary then.
-  const canTrack = trackBoundaries && !text.includes('\uFFFD');
+  // Boundaries are byte offsets, so a capture reads a Buffer and decodes per line; U+FFFD in the text is an ordinary
+  // character there. Callers that track nothing keep the plain string read.
+  const raw = resume ? readTail(path, resume.offset) : trackBoundaries ? readFileSync(path) : readFileSync(path, 'utf8');
+  const isBuffer = typeof raw !== 'string';
+  const canTrack = trackBoundaries;
   let lineEnd = resume ? resume.offset : 0;
-  for (let from = 0; from <= text.length; ) {
-    let to = text.indexOf('\n', from);
+  for (let from = 0; from <= raw.length; ) {
+    let to = isBuffer ? raw.indexOf(10, from) : raw.indexOf('\n', from);
     const terminated = to >= 0;
-    if (!terminated) to = text.length;
-    const line = text.slice(from, to);
-    if (canTrack) lineEnd += Buffer.byteLength(line) + 1;
+    if (!terminated) to = raw.length;
+    const line = isBuffer ? raw.toString('utf8', from, to) : raw.slice(from, to);
+    lineEnd = (resume ? resume.offset : 0) + to + 1;
     from = to + 1;
     if (!line.trim()) continue;
     let row;
