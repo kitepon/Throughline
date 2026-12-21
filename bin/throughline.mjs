@@ -51,7 +51,17 @@
  *        inject-context (UserPromptSubmit) も廃止。L1/L2 注入は SessionStart で 1 回のみ。
  */
 
+import { unknownOption } from '../src/cli/arg-guard.mjs';
+
 const [, , cmd, ...rest] = process.argv;
+
+// `<command> --help` prints that command's usage and returns before any handler, hook trigger, file or DB access.
+if (cmd !== undefined && !cmd.startsWith('-') && cmd !== 'help' && rest.some(a => a === '--help' || a === '-h')) {
+  const text = await commandHelp(cmd);
+  if (text) { console.log(text); process.exit(0); }
+  unknownCommand(cmd);
+  process.exit(1);
+}
 
 // hook入口では、送信を明示して有効にした端末だけ、未受領のruntime errorを裏で送るprocessを起こす。
 // 既定（送信設定なし）では小さなファイル1つを見るだけで、通信もprocess起動もしない。
@@ -66,12 +76,15 @@ if (['process-turn', 'session-start', 'prompt-submit', 'pre-compact', 'codex-hoo
 try {
 switch (cmd) {
   case 'install':
+    if (rejectOptions('install', rest, { flags: ['--project', '--own-files', '--uninstall'] })) break;
+    if (rest.includes('--uninstall') && rest.includes('--own-files')) { rejectOptions('uninstall', ['--own-files'], { flags: [] }); break; }
     await (await import('../src/cli/install.mjs')).run(rest);
     break;
   case 'auto-handoff':
     process.exitCode = await (await import('../src/cli/auto-handoff.mjs')).run(rest);
     break;
   case 'uninstall':
+    if (rejectOptions('uninstall', rest, { flags: ['--project'] })) break;
     await (await import('../src/cli/install.mjs')).run(['--uninstall', ...rest]);
     break;
   case 'antigravity-hook':
@@ -96,6 +109,7 @@ switch (cmd) {
     await (await import('../src/claude-forward-wait.mjs')).run();
     break;
   case 'monitor':
+    if (rejectOptions('monitor', rest, { flags: ['--all', '--diag'], valued: ['--session'] })) break;
     (await import('../src/token-monitor.mjs')).main();
     break;
   case 'detail':
@@ -238,9 +252,11 @@ switch (cmd) {
     await (await import('../src/cli/trim.mjs')).run(rest);
     break;
   case 'doctor':
+    if (rejectOptions('doctor', rest, { flags: ['--trim', '--codex'], valued: ['--session', '--host'] })) break;
     await (await import('../src/cli/doctor.mjs')).run(rest);
     break;
   case 'status':
+    if (rejectOptions('status', rest, { flags: [] })) break;
     await (await import('../src/cli/status.mjs')).run();
     break;
   case '--version':
@@ -260,8 +276,22 @@ switch (cmd) {
     console.log(JSON.stringify(buildSelfUpdateIdentity()));
     break;
   }
-  default:
+  case undefined:
+  case '--help':
+  case '-h':
     await showHelp();
+    break;
+  case 'help': {
+    const text = rest[0] ? await commandHelp(rest[0]) : null;
+    if (!rest[0]) await showHelp();
+    else if (text) console.log(text);
+    else { unknownCommand(rest[0]); process.exitCode = 1; }
+    break;
+  }
+  default:
+    // Exit 1, not 2: hosts run stale hook names, and a hook exit of 2 blocks the host.
+    unknownCommand(cmd);
+    process.exitCode = 1;
 }
 } catch (error) {
   const code = {
@@ -281,19 +311,54 @@ switch (cmd) {
   throw error;
 }
 
+function unknownCommand(name) {
+  process.stderr.write(`throughline: unknown command '${name}' (see 'throughline --help')\n`);
+}
+
+function rejectOptions(name, args, spec) {
+  const bad = unknownOption(args, spec);
+  if (bad === null) return false;
+  process.stderr.write(`throughline ${name}: unknown option '${bad}' (see 'throughline ${name} --help')\n`);
+  process.exitCode = 2;
+  return true;
+}
+
 async function showHelp() {
+  console.log(await helpText());
+}
+
+// One entry of the top-level help is "  throughline <cmd> ..." plus the more deeply indented lines under it.
+async function commandHelp(name) {
+  const lines = (await helpText()).split('\n');
+  const picked = [];
+  let on = false;
+  for (const line of lines.slice(3)) {
+    const m = /^  throughline (\S+)/.exec(line);
+    if (m) on = m[1] === name;
+    else if (!/^ {3,}\S/.test(line)) on = false;
+    if (on) picked.push(line);
+  }
+  return picked.length ? `${lines.slice(0, 3).join('\n')}\n${picked.join('\n')}\n` : null;
+}
+
+async function helpText() {
   const { createRequire } = await import('node:module');
   const require = createRequire(import.meta.url);
   const version = require('../package.json').version;
-  console.log(`throughline v${version}
+  return `throughline v${version}
 
 Usage:
-  throughline install           Register Claude, Codex, Grok, Cursor, and Antigravity hooks
+  throughline install [--project]
+                              Register Claude, Codex, Grok, Cursor, and Antigravity hooks
+                              (--project: this project's Claude Code settings only)
   throughline install --own-files
                               Place only Throughline's own files (slash commands, Codex skill);
                               for a host that writes the shared hook files from harness-entries
-  throughline uninstall         Remove hooks
+  throughline uninstall [--project]
+                              Remove the hooks that install registered
   throughline monitor           Multi-session token monitor (use --all, --session <id>)
+  throughline recall (--l2 --last <N> | --l1 [--skip <N>] [--last <N>]) --session <id> --before <ISO8601> [--db <path>]
+                              Read-only memory pull that the injected guidance points to
   throughline detail <time>     Retrieve L2+L3 detail for a turn (e.g. 14:23:05, 14:23-14:30,
                                 or 2026-10-04T14:23:05 for a turn on another day)
   throughline handoff-preview   Print Codex-facing throughline_handoff JSON
@@ -324,11 +389,11 @@ Usage:
                               for an auditor; requires either --host plus --transcript,
                               or explicit pair identity/hashes; always requires --json
   throughline caveat-context --session <id> --project <root> --json
+                              Read three completed dialogue turns and available thinking;
+                              --host claude|codex --transcript <path> verifies freshness
   throughline room-context --json
                               Read one JSON room turn from stdin, record it,
                               and return the latest three turns in that room
-                              Read three completed dialogue turns and available thinking;
-                              --host claude|codex --transcript <path> verifies freshness
   throughline observer-check --json
                               Check completed sources for 1..256 projects from JSON stdin;
                               one complete response, no bodies or consumer cursor changes
@@ -453,24 +518,25 @@ Usage:
                               thread id, injectable DB memory, and matching
                               rollout/app-server turns
   throughline auto-handoff enable [--project <path>]
-                              Codex Desktopの自動新規タスク継続を有効化
+                              Enable Codex Desktop automatic continuation in a new task
   throughline auto-handoff disable
-                              自動継続を無効化
+                              Disable automatic continuation
   throughline auto-handoff status [--operation <id>] --json
-                              引き継ぎの状態と固定理由を確認
+                              Show handoff state and fixed reason codes
   throughline auto-handoff resume --operation <id> --json
-                              同じ引き継ぎを再開（結果不明は再送しない）
+                              Resume the same handoff (an unknown delivery result is never resent)
   throughline auto-handoff successor --thread <codex-thread-id> --json
-                              あるCodexのタスクの今の続きを返す（読むだけ）
+                              Return the current continuation of a Codex task (read-only)
   throughline auto-handoff mark-sources [--dry-run] [--json]
-                              今までの引き継ぎの名前を付け直す（旧タスクへ印、
-                              名前の無い後継へ名前）
+                              Re-name earlier handoffs (mark old tasks, name unnamed successors)
   throughline auto-handoff detail --operation <id> --origin <session> --turn <n>
-                              凍結したL2/L3を取得
+                              Fetch the frozen L2/L3
   throughline auto-handoff enable|disable|status --host claude [--project <path>] [--json]
-                              Claude Codeの自動継続（自動圧縮を止め、記憶を持った
-                              新しい会話で続ける）を有効化・無効化・確認
+                              Claude Code automatic continuation (stops auto-compaction and
+                              continues in a new conversation with memory): enable, disable, or show status
   throughline doctor            Check environment
+  throughline doctor --session <id-prefix>
+                              Diagnose one session (state/transcript drift, idle vs. stuck)
   throughline doctor --trim     Show trim host boundary diagnostics
   throughline doctor --codex    Show Codex primary diagnostics
   throughline status            Show DB statistics
@@ -480,11 +546,13 @@ Hook subcommands (called by Claude Code / Codex):
   throughline session-start   SessionStart hook
   throughline process-turn    Stop hook
   throughline prompt-submit   UserPromptSubmit hook (/tl & /clear baton writer)
-  throughline pre-compact     PreCompact hook (Claude自動継続: 自動圧縮を止めて印を残す)
-  throughline pre-tool-use    PreToolUse hook (Claude自動継続: 旧い会話を止めて後継を立てる)
+  throughline pre-compact     PreCompact hook (Claude auto-handoff: stop auto-compaction and leave a mark)
+  throughline pre-tool-use    PreToolUse hook (Claude auto-handoff: stop the old conversation and start the successor)
   throughline codex-hook user-prompt-submit Codex current-session refresh prompt hook
   throughline codex-hook post-tool-use Codex current-session refresh tool-loop hook
   throughline codex-hook stop Codex Stop hook
-  throughline codex-hook pre-compact Codex自動圧縮前の停止・継続hook
-`);
+  throughline codex-hook pre-compact Codex auto-compaction hook (stop and continue)
+  throughline claude-forward-wait Stop hook (Claude auto-handoff: forward input sent to a handed-off conversation)
+  throughline antigravity-hook stop Antigravity CLI Stop hook
+`;
 }

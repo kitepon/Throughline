@@ -408,7 +408,7 @@ export async function run(argv = []) {
         if (handoff && error instanceof Error && !error.hookIdentity) error.hookIdentity = handoff.hookIdentityShape(payload);
         logHookFailure('HOOK_CODEX_FAILED', error);
         result = handoff?.codexHandoffRequestFailureResult(error, payload) ?? { status: 'failed', continue: false,
-          stopReason: 'Throughlineの要求処理を読み込めず、既存の引き継ぎの所有・配送が確認できません。元の会話の作業を停止しています。担当が保存済みの状態を確認してください。' };
+          stopReason: 'Throughlineの要求処理を読み込めず、既存の引き継ぎの所有・配送が確認できません。元の会話の作業を停止しています。保存済みの状態を確認してください。' };
         const context = {
           event: 'pre-compact', stage: 'handoff_request',
           effect: result.continue === true ? 'continue_requested' : result.continue === false ? 'stop_requested' : 'unknown',

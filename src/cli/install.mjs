@@ -776,7 +776,10 @@ export async function run(args = []) {
     console.log('  Grok SessionStart / UserPromptSubmit / Stop → ~/.grok/hooks/throughline.json');
   }
   if (cursor) {
-    console.log('  Cursor sessionStart / beforeSubmitPrompt / stop → ~/.cursor/hooks.json（工場hookは残す）');
+    console.log('  Cursor sessionStart / beforeSubmitPrompt / stop → ~/.cursor/hooks.json（他ツールの既存hookは保持）');
+  }
+  if (antigravity) {
+    console.log('  Antigravity Stop → ~/.gemini/config/hooks.json');
   }
   console.log('');
   if (installedCommands.length > 0) {

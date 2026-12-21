@@ -128,6 +128,7 @@ export async function run(args = []) {
         process.stdout.write(`自動継続: ${result.config.enabled ? '有効' : '無効'}（Claude Code）\n`);
         process.stdout.write(`hook（PreCompact・PreToolUse・Stop）: ${result.hooks.registered ? '登録済み' : '未登録'}\n`);
         for (const item of result.handoffs) process.stdout.write(`${item.handoff_id}  ${item.state}  ${item.error_code ?? ''}\n`);
+        if (parsed.operation && result.handoffs.length === 0) process.stdout.write('この引き継ぎIDは見つかりません\n');
       } else process.stdout.write(JSON.stringify(result, null, 2) + '\n');
       return result.state === 'failed' || result.state === 'unknown' ? 1 : 0;
     }
@@ -173,6 +174,8 @@ export async function run(args = []) {
     else if (parsed.action === 'status') {
       process.stdout.write(`自動継続: ${result.config.enabled ? '有効' : '無効'}（Codex Desktop）\n`);
       for (const item of result.operations) process.stdout.write(`${item.handoff_id}  ${item.state}  ${item.error_code ?? ''}\n`);
+      if (parsed.operation && result.operations.length === 0) process.stdout.write('この引き継ぎIDは見つかりません\n');
+      for (const item of parsed.operation ? result.operations : []) process.stdout.write(`  停止した工程: ${item.resume_state ?? '-'} / 後継: ${item.target_thread_id ?? 'なし'}\n`);
     } else process.stdout.write(JSON.stringify(result, null, 2) + '\n');
     return result.state === 'failed' || result.state === 'unknown' ? 1 : 0;
   } catch (error) {

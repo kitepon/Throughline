@@ -17,6 +17,12 @@ shipped to npm but were not individually tagged on GitHub.
 - `aiterm-steer-delivery` 0.1.13 -> 0.6.0. The six imported functions are unchanged (`withCodexReceiver`, `platformDesktopFinder`, `realCodexHome`, `readRuntimeProcesses`, `verifyCodexParent`, `submitCodexParentAnswer`); full suite 1248 pass / 0 fail.
 - `README.md` is English only: the Codex Desktop / Claude Code automatic-continuation sections are a short English summary that points to `README.ja.md`, and the Windows diagnosis section is translated.
 - The local auto-handoff failure page declares `lang="ja"`.
+- `throughline <command> --help` (and `-h`) prints only that command's usage and exits 0 without running the command; before, `install --help`, `uninstall --help`, `status --help` and `doctor --help` ran for real and `monitor --help` hung in the TUI. `throughline help <command>` does the same.
+- `install`, `uninstall`, `status`, `doctor` and `monitor` reject unknown options on stderr with exit 2 before touching files, the database or the terminal; `uninstall` no longer accepts `--own-files`. An unknown command names itself on stderr and exits 1 (it printed the full help and exited 0). Exit 1, not 2, because a hook that exits 2 blocks the host.
+- Fixed the top-level help: the `caveat-context` description sat under `room-context`; `recall`, `claude-forward-wait`, `antigravity-hook` and `--project` were missing; the remaining Japanese lines are English.
+- The local failure page has a viewport meta, wraps long values, keeps the recovery links first on narrow screens, drops the BellTeam seat words, explains the common reason codes, and points to `status --operation <id> --json`. `auto-handoff status --operation <unknown>` says the id was not found in text mode (exit code and JSON unchanged).
+- `doctor` checks Node.js >= 22.13 like `package.json`; `install` prints the Antigravity hook and no longer says "factory hook".
+- README: install steps come before the automatic-continuation sections, the taglines and install/uninstall rows name all five hosts, the Commands tables are no longer split, and README.ja.md gains Antigravity and the storage, harness-entries, migrate, factory-diagnostics and observer rows.
 - Removed the one-off review ledger `docs/architecture/unread-ledger.md`, `file-inventory.json` and the work-in-progress note in `current-continuation.md`.
 
 ## [0.24.1] - 2026-12-17
