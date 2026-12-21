@@ -1,10 +1,10 @@
 import { spawn, spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { existsSync } from 'node:fs';
-import { basename, delimiter, dirname, extname, isAbsolute, join } from 'node:path';
+import { basename, dirname, extname, join } from 'node:path';
 
-function windowsPath(env) {
-  return Object.entries(env).find(([key]) => key.toLowerCase() === 'path')?.[1] ?? '';
-}
+import { psQuote } from './powershell-quote.mjs';
+import { resolveProgram } from './resolve-program.mjs';
 
 function pairedPowerShellShim(command) {
   const extension = extname(command).toLowerCase();
@@ -13,19 +13,15 @@ function pairedPowerShellShim(command) {
   return existsSync(sibling) ? sibling : null;
 }
 
-function resolveWindowsCommand(command, env) {
-  const extension = extname(command).toLowerCase();
-  if (isAbsolute(command) || command.includes('\\') || command.includes('/')) {
-    return pairedPowerShellShim(command) ?? command;
-  }
-  for (const directory of windowsPath(env).split(delimiter).filter(Boolean)) {
-    for (const suffix of ['.exe', '.ps1', '.cmd', '.bat', '']) {
-      const candidate = join(directory, `${command}${suffix}`);
-      if (!existsSync(candidate)) continue;
-      return pairedPowerShellShim(candidate) ?? candidate;
-    }
-  }
-  return command;
+function notFound(command) {
+  return Object.assign(new Error(`spawn ${command} ENOENT`), { code: 'ENOENT', errno: -2, syscall: `spawn ${command}`, path: command });
+}
+
+// A program that is not found is a failed start, never a name-only start that the OS may resolve in the working folder (SEC-281).
+function resolveCommand(command, env, platform) {
+  const resolved = resolveProgram(command, { env, platform });
+  if (resolved === null) throw notFound(command);
+  return platform === 'win32' ? pairedPowerShellShim(resolved) ?? resolved : resolved;
 }
 
 export function portableInvocation(command, args, options = {}) {
@@ -38,18 +34,16 @@ export function portableInvocation(command, args, options = {}) {
   // 窓が要る呼び出し（端末が要る命令）は os/pty-run.mjs が別に持つ。ほかの OS では無視される。
   spawnOptions.windowsHide ??= true;
 
-  if (platform !== 'win32') return [command, args, spawnOptions];
-
   const env = spawnOptions.env ?? process.env;
-  const resolved = resolveWindowsCommand(command, env);
+  const resolved = resolveCommand(command, env, platform);
+  if (platform !== 'win32') return [resolved, args, spawnOptions];
   const extension = extname(resolved).toLowerCase();
   if (['.js', '.cjs', '.mjs'].includes(extension)) {
     return [process.execPath, [resolved, ...args], spawnOptions];
   }
   if (extension === '.ps1') {
-    const invocation = [resolved, ...args]
-      .map(value => `'${value.replaceAll("'", "''")}'`).join(' ');
-    return ['pwsh.exe', [
+    const invocation = [resolved, ...args].map(psQuote).join(' ');
+    return [resolveCommand('pwsh.exe', env, platform), [
       '-NoLogo',
       '-NoProfile',
       '-NonInteractive',
@@ -64,10 +58,26 @@ export function portableInvocation(command, args, options = {}) {
   return [resolved, args, spawnOptions];
 }
 
+// The "not available" result is the one a failed start already has, so every caller keeps its own handling.
 export function spawnPortableSync(command, args, options = {}) {
-  return spawnSync(...portableInvocation(command, args, options));
+  let invocation;
+  try { invocation = portableInvocation(command, args, options); }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return { pid: 0, output: null, stdout: null, stderr: null, status: null, signal: null, error };
+  }
+  return spawnSync(...invocation);
 }
 
 export function spawnPortable(command, args, options = {}) {
-  return spawn(...portableInvocation(command, args, options));
+  let invocation;
+  try { invocation = portableInvocation(command, args, options); }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    const child = new EventEmitter();
+    Object.assign(child, { pid: undefined, stdin: null, stdout: null, stderr: null, kill: () => false });
+    process.nextTick(() => child.emit('error', error));
+    return child;
+  }
+  return spawn(...invocation);
 }

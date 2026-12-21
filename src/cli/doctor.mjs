@@ -17,7 +17,7 @@ import { existsSync, accessSync, readFileSync, constants, readdirSync, statSync 
 import { CODEX_HOST } from '../hosts/identity.mjs';
 import { join, dirname } from 'node:path';
 import { claudeConfigDir } from '../host-homes.mjs';
-import { execSync } from 'node:child_process';
+import { resolveProgram } from '../os/resolve-program.mjs';
 import { getStateDir } from '../state-file.mjs';
 import { readLatestUsage } from '../transcript-usage.mjs';
 import { buildCodexRolloutTrimSource } from '../codex-rollout-memory.mjs';
@@ -828,13 +828,9 @@ export async function run(argv = []) {
 
   // PATH 上に throughline があるか
   await check('throughline コマンドが PATH で見つかるか', () => {
-    try {
-      const which = process.platform === 'win32' ? 'where throughline' : 'which throughline';
-      const result = execSync(which, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }).trim();
-      return result.split(/\r?\n/)[0];
-    } catch {
-      throw new Error('見つからない — npm install -g throughline を実行してください');
-    }
+    const found = resolveProgram('throughline');
+    if (found === null) throw new Error('見つからない — npm install -g throughline を実行してください');
+    return found;
   });
 
   console.log('');

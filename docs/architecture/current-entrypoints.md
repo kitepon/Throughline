@@ -130,7 +130,7 @@ flowchart TD
 
 同期DB/receipt関数にはAbortSignal等の公開取消引数が無い。stdin EOF待ちや外部process killによる中断、同期DB待ち、backend timeout、rename前後の結果不明は区別される。外部process中断時は、既commitを全て戻す保証も、catch/finallyへの到達も無い。後継processの停止/取消/配送unknownは[Claude/Codex自動継続とOS起動](current-continuation.md)に属する。
 
-Windows ACLとOS別pathは[os/windows-acl](../../src/os/windows-acl.mjs)と[os/app-dirs](../../src/os/app-dirs.mjs)に集約する。ACLは15秒guard、private fileは別名でACL検証後にhardlink公開し、finallyでtempを除去する。[portable-spawn](../../src/os/portable-spawn-sync.mjs)はshell=false/Windows shim解決の正本である。
+Windows ACLとOS別pathは[os/windows-acl](../../src/os/windows-acl.mjs)と[os/app-dirs](../../src/os/app-dirs.mjs)に集約する。ACLは15秒guard、private fileは別名でACL検証後にhardlink公開し、finallyでtempを除去する。[portable-spawn](../../src/os/portable-spawn-sync.mjs)はshell=false/Windows shim解決の正本で、補助programの起動は全てここを通る。programは[resolve-program](../../src/os/resolve-program.mjs)で絶対PATH entryまたはWindowsの既知の場所からだけ絶対pathに解き、作業folder・相対/空/`.`のPATH entryは見ない。見つからない名前は既存の「使えない」結果（ENOENTのerror）になり、名前だけの起動はしない（ADR 0081、起動元は`src/spawn-scan.test.mjs`が検査）。PowerShellへ渡す文字列は[powershell-quote](../../src/os/powershell-quote.mjs)で`'`と U+2018/2019/201A/201Bを二重にする。[windows-package-update](../../src/os/windows-package-update.mjs)のself-update lockは、所有pidが死んでいる・owner.jsonが無いまま1時間を超えた・24時間を超えたlockを奪い、`promoting`のまま残ったjournalを戻してから更新する。
 
 [runtime-error-context](../../src/runtime-error-context.mjs)は固定enumと発生bindingだけを私有sidecarへ渡し、最新発生だけのmessageに投影する。raw payload/path/errorを公開診断に混ぜない。[送信trigger](../../src/runtime-error-report-trigger.mjs)は既定で通信無効・best-effortで、detached子processを起こすだけであり、受信完了を意味しない。store/report/ack/resolveは[製品寿命/運用入口](current-lifecycle.md)に属する。
 

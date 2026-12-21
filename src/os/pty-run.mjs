@@ -7,12 +7,12 @@
  *         `cmd /c start /wait` は、中のコマンドが失敗しても 0 を返した（Windows で実測）ので使わない。
  * 他の OS は未対応で、null を返す（呼び出し元が見送る）。
  */
-import { spawnSync } from 'node:child_process';
+import { psQuote } from './powershell-quote.mjs';
+import { spawnPortableSync } from './portable-spawn-sync.mjs';
 
-const psQuote = value => `'${String(value).replaceAll("'", "''")}'`;
 const psEncoded = script => Buffer.from(script, 'utf16le').toString('base64');
 
-export function runWithPty(command, args, { platform = process.platform, spawnImpl = spawnSync, ...options } = {}) {
+export function runWithPty(command, args, { platform = process.platform, spawnImpl = spawnPortableSync, ...options } = {}) {
   if (platform === 'darwin') {
     return spawnImpl('/usr/bin/script', ['-q', '/dev/null', command, ...args],
       { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...options });

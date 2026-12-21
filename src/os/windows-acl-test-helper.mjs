@@ -1,4 +1,19 @@
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
+import { resolveProgram } from './resolve-program.mjs';
+
+/** Tests that mock the ACL helper spawn still need a pwsh.exe the resolver can find (SEC-281): a fake one first on PATH. */
+export function installFakePwsh(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'tl-fake-pwsh-'));
+  writeFileSync(join(dir, 'pwsh.exe'), '', { mode: 0o755 });
+  const before = process.env.PATH;
+  process.env.PATH = `${dir}${delimiter}${before ?? ''}`;
+  t.after(() => { process.env.PATH = before; rmSync(dir, { recursive: true, force: true }); });
+}
+
+const pwshPath = () => resolveProgram('pwsh.exe') ?? (() => { throw new Error('pwsh.exe not found'); })();
 
 // GitHub hosted Windows runners can spend more than 15 seconds starting the
 // inbox Windows PowerShell process while the Node matrix is contended. This is
@@ -18,7 +33,7 @@ $rule=New-Object System.Security.AccessControl.FileSystemAccessRule($sid,'FullCo
 $acl.AddAccessRule($rule)
 Set-Acl -LiteralPath $target -AclObject $acl
 `;
-  const result = spawnSync('pwsh.exe', [
+  const result = spawnSync(pwshPath(), [
     '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script,
   ], {
     encoding: 'utf8',
@@ -47,7 +62,7 @@ if($rules.Count -ne 1){exit 42}
 $rule=$rules[0]
 if($rule.IdentityReference.Value -ne $sid -or $rule.AccessControlType -ne 'Allow' -or $rule.IsInherited -or ($rule.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::FullControl) -ne [System.Security.AccessControl.FileSystemRights]::FullControl){exit 43}
 `;
-  const result = spawnSync('pwsh.exe', [
+  const result = spawnSync(pwshPath(), [
     '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script,
   ], {
     encoding: 'utf8',

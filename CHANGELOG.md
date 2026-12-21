@@ -12,6 +12,12 @@ shipped to npm but were not individually tagged on GitHub.
 
 ## [0.24.2] - 2026-12-21
 
+### Security
+
+- Helper programs (`claude`, `codex`, `pwsh.exe`, `cmd.exe`, `open`, `osascript`) are resolved to absolute paths from absolute PATH entries (and the Windows system locations for `pwsh.exe`/`cmd.exe`); a same-named file in the opened folder is never run, and `doctor` no longer uses a shell string (SEC-281, ADR 0081).
+- PowerShell command text doubles U+2018/U+2019/U+201A/U+201B as well as `'`, so arguments cannot end the quoted string (SEC-282).
+- The Windows `self-update` lock left by an interrupted update is taken over (dead pid, no owner for an hour, or older than a day) and a half-promoted package journal is rolled back (SEC-283).
+
 ### Changed
 
 - Codex `PostToolUse`/`UserPromptSubmit` capture resumes from a persisted quiescent-boundary cursor (table `codex_capture_cursor`, ADR 0080): only the appended rollout bytes are parsed and only the changed tail of `bodies`/`details` is compared, so the cost no longer grows with the rollout size. Any mismatch, rollback or missing cursor takes the full path.

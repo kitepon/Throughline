@@ -9,7 +9,7 @@
  * macOS 以外では呼ばないこと。platform gate は呼び出し元の責務
  * (explicit error にするため、ここで silent no-op にしない)。
  */
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnPortable, spawnPortableSync } from './portable-spawn-sync.mjs';
 
 import { appleString } from './shell.mjs';
 
@@ -23,7 +23,7 @@ export function appleScriptForTerminalExec(launchScriptPath) {
   ].join('\n');
 }
 
-export function runTerminalScriptDetached({ launchFile, spawnImpl = spawn }) {
+export function runTerminalScriptDetached({ launchFile, spawnImpl = spawnPortable }) {
   const child = spawnImpl('osascript', ['-e', appleScriptForTerminalExec(launchFile)], {
     detached: true,
     stdio: 'ignore',
@@ -32,7 +32,7 @@ export function runTerminalScriptDetached({ launchFile, spawnImpl = spawn }) {
   return child;
 }
 
-export function runTerminalDoScript(shellCommand, { spawnImpl = spawnSync } = {}) {
+export function runTerminalDoScript(shellCommand, { spawnImpl = spawnPortableSync } = {}) {
   return spawnImpl('osascript', [], {
     input: `tell application "Terminal"
   activate
