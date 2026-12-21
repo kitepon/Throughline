@@ -19,6 +19,12 @@ function isFile(candidate, platform) {
   }
 }
 
+// On a real Windows host a rooted path without a drive (\\dir) means "the current drive": only X:\ and \\server forms are absolute.
+const WINDOWS_EXPLICIT = /^(?:[A-Za-z]:[\\/]|\\\\[^\\/])/u;
+function isExplicitlyAbsolute(candidate) {
+  return path.isAbsolute(candidate) && (process.platform !== 'win32' || WINDOWS_EXPLICIT.test(candidate));
+}
+
 function envValue(env, name) {
   const key = Object.keys(env).find((candidate) => candidate.toLowerCase() === name.toLowerCase());
   return key === undefined ? '' : String(env[key] ?? '');
@@ -41,12 +47,13 @@ function windowsSystemCandidates(name, env) {
 export function resolveProgram(name, { env = process.env, platform = process.platform, exists = isFile } = {}) {
   if (typeof name !== 'string' || name === '') return null;
   // Native path rules: `platform` only selects the Windows suffix and system-location rules (tests emulate it).
-  if (path.isAbsolute(name)) return name;
+  if (isExplicitlyAbsolute(name)) return name;
   if (name.includes('/') || name.includes('\\')) return null;
   const suffixes = platform === 'win32' ? WINDOWS_SUFFIXES : [''];
-  for (const directory of envValue(env, 'PATH').split(path.delimiter)) {
+  for (const entry of envValue(env, 'PATH').split(path.delimiter)) {
+    const directory = entry.trim().replace(/^"(.*)"$/u, '$1');
     // empty, ".", relative and drive-relative entries mean "the working folder"
-    if (!directory || !path.isAbsolute(directory)) continue;
+    if (!directory || !isExplicitlyAbsolute(directory)) continue;
     for (const suffix of suffixes) {
       const candidate = path.join(directory, name + suffix);
       if (exists(candidate, platform)) return candidate;
@@ -54,7 +61,7 @@ export function resolveProgram(name, { env = process.env, platform = process.pla
   }
   if (platform === 'win32') {
     for (const candidate of windowsSystemCandidates(name, env)) {
-      if (exists(candidate, platform)) return candidate;
+      if (isExplicitlyAbsolute(candidate) && exists(candidate, platform)) return candidate;
     }
   }
   return null;

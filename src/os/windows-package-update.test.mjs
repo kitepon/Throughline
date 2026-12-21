@@ -153,7 +153,8 @@ test('a lock whose owner is gone is taken over; a live or young one is not (SEC-
   for (const [name, owner, age, takenOver] of [
     ['live owner', { pid: process.pid }, 0, false], ['dead owner', { pid: dead }, 0, true],
     ['no owner, young', null, 1000, false], ['no owner, old', null, 2 * 3600000, true],
-    ['live owner, a day old (recycled pid)', { pid: process.pid }, 25 * 3600000, true]]) {
+    ['live owner, past the longest update (recycled pid)', { pid: process.pid, startedAt: Date.now() - 31 * 60_000 }, 0, true],
+    ['live owner, started a minute ago', { pid: process.pid, startedAt: Date.now() - 60_000 }, 0, false]]) {
     const f = fixture();
     try {
       const lock = make(f, owner, age);

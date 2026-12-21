@@ -24,7 +24,7 @@ export function appleScriptForTerminalExec(launchScriptPath) {
 }
 
 export function runTerminalScriptDetached({ launchFile, spawnImpl = spawnPortable }) {
-  const child = spawnImpl('osascript', ['-e', appleScriptForTerminalExec(launchFile)], {
+  const child = spawnImpl('/usr/bin/osascript', ['-e', appleScriptForTerminalExec(launchFile)], {
     detached: true,
     stdio: 'ignore',
   });
@@ -33,7 +33,7 @@ export function runTerminalScriptDetached({ launchFile, spawnImpl = spawnPortabl
 }
 
 export function runTerminalDoScript(shellCommand, { spawnImpl = spawnPortableSync } = {}) {
-  return spawnImpl('osascript', [], {
+  return spawnImpl('/usr/bin/osascript', [], {
     input: `tell application "Terminal"
   activate
   do script ${appleString(shellCommand)}
