@@ -170,7 +170,7 @@ Codexの引数/payload/通常処理例外は、別processによる固定aggregat
 
 | file/関数 | 責任/状態/返却 |
 | --- | --- |
-| [cli/codex-hook](../../src/cli/codex-hook.mjs):run/captureCodexHookSession/runCodexStopHook/runCodexUserPromptSubmitHook/runCodexPostToolUseHook/codexHookFailureCode | stdin EOFと引数を解析。sidecar guard、identity、capture、monitor、StopだけL1。結果の `autoRefresh` は常に無効を示す。pre-compactのcontinue=falseは停止返答でexit0、背景完了とは別 |
+| [cli/codex-hook](../../src/cli/codex-hook.mjs):run/captureCodexHookSession/runCodexStopHook/runCodexUserPromptSubmitHook/runCodexPostToolUseHook/codexHookFailureCode | stdin EOFと引数を解析。sidecar guard、identity、capture、monitor、StopだけL1。結果の `autoRefresh` は常に無効を示す。読む呼び出し元はなく、AGENTS.md の戻り値規約と揃えて残している。規約を改めるときに一緒に削除する。pre-compactのcontinue=falseは停止返答でexit0、背景完了とは別 |
 | [codex-capture](../../src/codex-capture.mjs):captureCodexRolloutToDb/buildBodyRowsFromActiveTurns/buildDetailRowsFromActiveTurns/syncDetailRows | thread/project対象、移動contextの確認、DB transaction、detail source_id冪等/時刻保持。identityの旧import面を再export |
 | [rollout-memory](../../src/codex-rollout-memory.mjs):parseCodexRolloutFile/buildCodexRolloutTrimSource/inspectCodexPlannedRollbackRestoreSafety/compactCodexInternalContext | corrupt行を数えて継続、task/rollback/synthetic group、tool詳細、注入developer文脈の識別、内部goal定型文の圧縮。restore riskは診断として返し、実reloadの安全は保証しない。active turnとcompletedAt、includeInFlightTurnの差を維持 |
 | [thread-index](../../src/codex-thread-index.mjs):listCodexThreadCandidates/findCodexThreadCandidate/readSessionIndex | rollout再帰探索、先頭metadata最大64KiB、mtime順・project同一又は子孫のthread。壊れたindex行は無視、file fdはfinally close |

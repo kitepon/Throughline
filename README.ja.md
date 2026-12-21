@@ -458,7 +458,7 @@ Throughline state をまだ書いていない現在セッションも表示で�
 | `THROUGHLINE_L1_MODEL`・`THROUGHLINE_L1_EFFORT`・`THROUGHLINE_L1_RATIO` | L1要約のモデル・推論effort・割合（`0 < r <= 1`）。不正な割合はエラー | [ADR 0015](docs/adr/0015-l1-summarizer-model-effort-ratio.md) |
 | `THROUGHLINE_CODEX_CLI_BIN` | L1要約が使うCodex CLI。空なら既定 | パス |
 
-値は前後の空白を無視し、大文字小文字を区別しません。上記以外の値を設定したスイッチは無視され、`~/.throughline/logs/hook-failures.log`とstderrに`ENV_SWITCH_INVALID`として残ります。hookがこれで失敗することはありません。
+値は前後の空白を無視し、大文字小文字を区別しません。上記以外の値を設定したスイッチは無視され、`<THROUGHLINE_HOME>/logs/hook-failures.log`（既定は`~/.throughline/logs/hook-failures.log`）とstderrに`ENV_SWITCH_INVALID`として残ります。hookがこれで失敗することはありません。
 
 ## コマンド早見表
 
