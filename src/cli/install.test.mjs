@@ -629,6 +629,26 @@ test('global uninstall removes only Throughline-managed Codex hook', async () =>
   }
 });
 
+test('Claude uninstall keeps another tool hook that shares a group with Throughline', async () => {
+  const home = makeTempHome();
+  const unsilence = silence();
+  try {
+    await run([]);
+    const settingsPath = join(home.dir, '.claude', 'settings.json');
+    const settings = JSON.parse(readFileSync(settingsPath, 'utf8'));
+    const other = { type: 'command', command: 'other-tool stop' };
+    settings.hooks.Stop[0].hooks.push(other);
+    writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + '\n');
+
+    await run(['--uninstall']);
+    const after = JSON.parse(readFileSync(settingsPath, 'utf8'));
+    assert.deepEqual(after.hooks, { Stop: [{ ...settings.hooks.Stop[0], hooks: [other] }] });
+  } finally {
+    unsilence();
+    home.restore();
+  }
+});
+
 test('uninstall preserves unrelated slash commands in the same dir', async () => {
   const home = makeTempHome();
   if (home.resolved !== home.dir) {
