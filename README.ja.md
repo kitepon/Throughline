@@ -13,11 +13,97 @@
 
 [English](README.md) · **日本語**
 
-> **Claude Code のコンテキスト消費を約 90% 削減しつつ、記憶はほぼそのまま残す。**
+> **AI コーディングアシスタント（Claude Code・Codex・Grok・Cursor・Antigravity CLI）のコンテキスト消費を約 90% 削減しつつ、記憶はほぼそのまま残す。**
 > 「時間の新旧」ではなく **「コンテンツの種類」** で会話を分離する。人間が読みたいテキストは残し、機械が出力したツール I/O は SQLite に退避する。同じ判断、同じ文脈、9 割軽量。
 
 [kitepon.dev](https://kitepon.dev/)を運営する[クオ（@QLyun35332）](https://x.com/QLyun35332)が
 開発・メンテナンスしています。
+
+## 30 秒で始める
+
+```bash
+npm install -g throughline
+throughline install     # hook / Codex skill / VS Code monitor task を登録
+```
+
+これだけ。Claude Code のセッションを開けば、以後すべてのターンが
+`~/.throughline/throughline.db` に自動で流れていく。VS Code では `/clear` 後の
+`SessionStart source='clear'` から自動で再開する。Claude Desktop はその source を
+送らないため、`/clear` の前に `/tl` を実行する。新規 chat や再起動でも、前任を
+確定的に指名したいときは境界の前に `/tl` を使う。
+
+Grok Desktop も first-class host である。`throughline install` は
+`~/.grok/hooks/throughline.json` を書く。Grok では `/tl` は今の窓へ注入せず、
+新しい Terminal 席を立てる。
+
+Cursor も first-class host である。`throughline install` は `~/.cursor/hooks.json`
+へ sessionStart / beforeSubmitPrompt / stop を upsert し、他ツールの既存 hook は残す。
+capture は Cursor の `agent-transcripts` jsonl。注入は sessionStart の
+`additional_context`。`/tl` 後継の自動起動はしない。
+
+Antigravity CLI は、`~/.gemini/config/hooks.json` の `Stop` hook で完了した prompt と最終応答を記録する。launcher は既存の read-only の引き継ぎ文脈で、そのターンを新しい会話へ運べる。[Antigravity の記録と引き継ぎ](docs/architecture/antigravity-capture.md)を参照。
+[ADR 0022](docs/adr/0022-cursor-host-capture.md) を正とする。
+
+<details>
+<summary><b>Grok も併用する場合</b> Grok hooks も登録される — クリックで詳細</summary>
+
+global install は `~/.grok/hooks/throughline.json` に絶対 `node` +
+installed `bin/throughline.mjs` の SessionStart / UserPromptSubmit / Stop を書く。
+bare `throughline` は書かない（Grok Desktop の GUI PATH では見えない）。
+Windows の Grok は hook command を PowerShell で実行するため、先頭に呼出し演算子を付ける
+（`& "C:\...\node.exe" ...`）。
+
+ターンは `grok:<sessionId>` として保存し、L2 は
+`~/.grok/sessions/<encodeURIComponent(cwd)>/<id>/chat_history.jsonl` から回収する。
+Grok は UserPromptSubmit stdout や書き換えた `chat_history.jsonl` をライブ
+モデル文脈へ入れない。
+
+L2 がある Grok 席で `/tl` を打つと、バトンを書いたあと次を副作用起動する:
+
+```bash
+throughline grok-continue --session grok:<id>
+```
+
+cwd は源セッションの `project_path` であり、呼び出し元 cwd は使わない。
+初手 user 文は前文 + handoff-context 本文 + 続き + 待機。context /
+`project_path` が無ければ spawn しない。Claude / Codex の `/tl` と Grok の
+`/clear` では起動しない。aiterm / `--rules` / `--from` は使わない。
+macOS Terminal のみ。
+
+通常のhandoff-contextは、引き継いだことを最初の応答で一度だけ案内し、後続応答では
+繰り返させない。埋込製品は`handoff-context --disclosure silent`で案内を消せる。
+project束縛済み補足の`handoffDisclosure: "silent"`も同じ扱いになる。旧版がassistant本文へ
+付けた固定宣言は次回引き継ぎから除外し、ユーザーの
+引用と実際の応答本文は保持する。
+
+新席は `~/.grok/sessions/<encodeURIComponent(cwd)>/` のトップレベル
+ディレクトリ。Desktop の Inactive 畳みは成功条件にしない。L2 が無い源
+（`merged_into` チェーンの空席など）では起動しない。新しい chat で 1〜2
+往復してから `/tl` する。
+
+</details>
+
+<details>
+<summary><b>Codex も併用する場合</b> Codex hooks も登録される — クリックで詳細</summary>
+
+global install は Codex の `UserPromptSubmit` / `PostToolUse` / `Stop` hook
+（絶対 node パス登録）と `$throughline` skill も登録する。これらの hook は
+rollout capture と monitor state 書き込みだけを行い、**使用量閾値での
+`$throughline` 自動注入はしない**（token-monitor は表示専用）。bare
+`$throughline` は app-server 経由で新規 Codex thread を開始し、Throughline DB
+の handoff memory を developer item として注入する。このとき現在のCodex UI surfaceから
+Desktop／VS Code／CLIを選び、対応する`--open-host`を明示する。shellや永続PTYから継承した
+環境変数はsurface判定に使わない。`auto`はsurfaceが本当に不明な直接CLI利用時だけの互換経路。
+current-thread rollback
+診断が要る時だけ明示的に `trim --execute --host codex` を使う。既存の
+非 Throughline Codex hook は保持される。
+
+登録後は `throughline doctor --codex` で承認状態も確認する。未承認のフックは
+Codexのフック承認画面で利用者が承認する。Throughlineは承認状態を書き換えない。
+Windowsの起動条件と、記録が見つからない場合の確認手順は
+[Codexの診断と復旧](README.md#codex-windows)を参照。
+
+</details>
 
 ## Codex Desktopの自動継続
 
@@ -88,90 +174,6 @@ throughline auto-handoff status --host claude --operation <handoff-id> --json
 [dotagents](https://github.com/kitepon/dotagents)はkitepon.dev開発工場への配線と統合契約を
 担当しますが、Throughlineの状態や製品寿命を所有・制御しません。
 MarkItDownは別区分の第三者CLIです。
-
-## 30 秒で始める
-
-```bash
-npm install -g throughline
-throughline install     # hook / Codex skill / VS Code monitor task を登録
-```
-
-これだけ。Claude Code のセッションを開けば、以後すべてのターンが
-`~/.throughline/throughline.db` に自動で流れていく。VS Code では `/clear` 後の
-`SessionStart source='clear'` から自動で再開する。Claude Desktop はその source を
-送らないため、`/clear` の前に `/tl` を実行する。新規 chat や再起動でも、前任を
-確定的に指名したいときは境界の前に `/tl` を使う。
-
-Grok Desktop も first-class host である。`throughline install` は
-`~/.grok/hooks/throughline.json` を書く。Grok では `/tl` は今の窓へ注入せず、
-新しい Terminal 席を立てる。
-
-Cursor も first-class host である。`throughline install` は `~/.cursor/hooks.json`
-へ sessionStart / beforeSubmitPrompt / stop を upsert し、工場 hook は残す。
-capture は Cursor の `agent-transcripts` jsonl。注入は sessionStart の
-`additional_context`。`/tl` 後継の自動起動はしない。
-[ADR 0022](docs/adr/0022-cursor-host-capture.md) を正とする。
-
-<details>
-<summary><b>Grok も併用する場合</b> Grok hooks も登録される — クリックで詳細</summary>
-
-global install は `~/.grok/hooks/throughline.json` に絶対 `node` +
-installed `bin/throughline.mjs` の SessionStart / UserPromptSubmit / Stop を書く。
-bare `throughline` は書かない（Grok Desktop の GUI PATH では見えない）。
-Windows の Grok は hook command を PowerShell で実行するため、先頭に呼出し演算子を付ける
-（`& "C:\...\node.exe" ...`）。
-
-ターンは `grok:<sessionId>` として保存し、L2 は
-`~/.grok/sessions/<encodeURIComponent(cwd)>/<id>/chat_history.jsonl` から回収する。
-Grok は UserPromptSubmit stdout や書き換えた `chat_history.jsonl` をライブ
-モデル文脈へ入れない。
-
-L2 がある Grok 席で `/tl` を打つと、バトンを書いたあと次を副作用起動する:
-
-```bash
-throughline grok-continue --session grok:<id>
-```
-
-cwd は源セッションの `project_path` であり、呼び出し元 cwd は使わない。
-初手 user 文は前文 + handoff-context 本文 + 続き + 待機。context /
-`project_path` が無ければ spawn しない。Claude / Codex の `/tl` と Grok の
-`/clear` では起動しない。aiterm / `--rules` / `--from` は使わない。
-macOS Terminal のみ。
-
-通常のhandoff-contextは、引き継いだことを最初の応答で一度だけ案内し、後続応答では
-繰り返させない。埋込製品は`handoff-context --disclosure silent`で案内を消せる。
-project束縛済み補足の`handoffDisclosure: "silent"`も同じ扱いになる。旧版がassistant本文へ
-付けた固定宣言は次回引き継ぎから除外し、ユーザーの
-引用と実際の応答本文は保持する。
-
-新席は `~/.grok/sessions/<encodeURIComponent(cwd)>/` のトップレベル
-ディレクトリ。Desktop の Inactive 畳みは成功条件にしない。L2 が無い源
-（`merged_into` チェーンの空席など）では起動しない。新しい chat で 1〜2
-往復してから `/tl` する。
-
-</details>
-
-<details>
-<summary><b>Codex も併用する場合</b> Codex hooks も登録される — クリックで詳細</summary>
-
-global install は Codex の `UserPromptSubmit` / `PostToolUse` / `Stop` hook
-（絶対 node パス登録）と `$throughline` skill も登録する。これらの hook は
-rollout capture と monitor state 書き込みだけを行い、**使用量閾値での
-`$throughline` 自動注入はしない**（token-monitor は表示専用）。bare
-`$throughline` は app-server 経由で新規 Codex thread を開始し、Throughline DB
-の handoff memory を developer item として注入する。このとき現在のCodex UI surfaceから
-Desktop／VS Code／CLIを選び、対応する`--open-host`を明示する。shellや永続PTYから継承した
-環境変数はsurface判定に使わない。`auto`はsurfaceが本当に不明な直接CLI利用時だけの互換経路。
-current-thread rollback
-診断が要る時だけ明示的に `trim --execute --host codex` を使う。既存の
-非 Throughline Codex hook は保持される。
-
-登録後は `throughline doctor --codex` で承認状態も確認する。未承認のフックは
-Codexのフック承認画面で利用者が承認する。Throughlineは承認状態を書き換えない。
-Windowsの起動条件と、記録が見つからない場合の確認手順は
-[Codexの診断と復旧](README.md#codex-windows)を参照。
-
-</details>
 
 ## 他の手段との比較
 
@@ -445,21 +447,26 @@ Throughline state をまだ書いていない現在セッションも表示で�
 
 | コマンド | 役割 |
 | --- | --- |
-| `throughline install` | hook / Codex UserPromptSubmit・PostToolUse・Stop hook / Codex skill / `~/.grok/hooks/throughline.json` を登録し、VS Code 配下なら現プロジェクトの monitor task も配置 |
+| `throughline install` | hook / Codex UserPromptSubmit・PostToolUse・Stop hook / Codex skill / `~/.grok/hooks/throughline.json` / `~/.cursor/hooks.json` / `~/.gemini/config/hooks.json`（Antigravity CLI）を登録し、VS Code 配下なら現プロジェクトの monitor task も配置 |
 | `throughline install --project` | 現リポジトリの `.claude/settings.json` だけに hook を登録 |
 | `throughline install --own-files` | slash command と Codex の `$throughline` skill だけを置く。共有の hook ファイルを `throughline harness-entries --json` から自分で書くホスト向け（ADR 0074） |
 | `throughline self-update [--json]` | 公式npm package更新、公開PATHがその新CLI・versionを指すことの確認、製品所有連携の再適用、既存DB migration、公開diagnosticsの確認までを一回で実行 |
-| `throughline uninstall` | hook を削除 |
-
-v0.10.4以前には `self-update` が存在しない。該当版からの初回だけ
-`npm install --global throughline@latest` を実行し、続けて
-`throughline self-update` を実行する。以後の更新は `throughline self-update` だけで完結する。
+| `throughline uninstall` | Throughline が登録した hook（Claude・Codex・Grok・Cursor・Antigravity CLI）、slash command、Codex の `$throughline` skill を削除 |
 | `throughline monitor` | マルチセッション監視を起動 |
 | `throughline monitor --diag` | TTY/columns/env 診断ダンプ (描画バグ切り分け用) |
 | `throughline detail [<日付>T]<時刻>` | あるターンの L2 本文と L3 ツール I/O を取得 (Claude が使う)。日付を省くと、今日から遡って、その時刻のターンがある最も新しい日を対象にする |
 | `throughline recall --l2\|--l1 --session <id> --before <ISO> ...` | 注入の案内セクションが指す古い記憶を pull (read-only、正確なコマンドは注入に焼き込み済み) |
 | `throughline doctor` | Node バージョン、hook 登録状況、DB、PATH をチェック |
 | `throughline doctor --trim --host claude` | trim boundary と手動手順を診断 |
+| `throughline doctor --codex` | Codex の主要診断を表示 |
+| `throughline observer-check --json` | JSON の標準入力で渡した完了済みの記録元を一括確認（スキーマと上限は後述） |
+| `throughline observer-read --project <absolute-directory> [--wire v2] --json` | 完了済みターンの Observer ページを、JSON だけの公開境界で1ページ読む。`--wire v2` は全文・実際の harness・各ターンの開始方法を返す |
+| `throughline observer-wait --project <absolute-directory> --after-cursor <opaque> [--timeout-seconds 3600] --json` | 完了済みターンの Observer カーソルが変わるまで最大 3600 秒待つ |
+| `throughline factory-diagnostics --json` | データベース schema/migration・接続 hook・代表的な capture/restore/handoff の準備状況を返す、版付きの読み取り専用 JSON。本文・秘密・絶対パス・生の状態は出さない |
+| `throughline harness-entries --json` | `install` が各 harness へ書く hook エントリと設定を表示（`bellteam.harness-entries.v1`）。共有の CLI ファイルを自分で書くホスト向け。何も書かない（[ADR 0074](docs/adr/0074-harness-entries-contract.md)） |
+| `throughline storage locate --json` | データ・app-state・app-config の置き場所を `throughline.storage_locations.v1` で表示（`THROUGHLINE_HOME` か既定）。何も読まず作らない（[ADR 0073](docs/adr/0073-storage-location-and-export-contract.md)） |
+| `throughline storage export --to <dir> --json` | 保存領域全体の一貫したコピーを、存在しない／空の `<dir>` へ `THROUGHLINE_HOME` の形で書き出し、`throughline.storage_export.v1` を表示 |
+| `throughline migrate --json` | 既存の Throughline データベースだけを現行 schema へ移行し、版付きの結果を返す。データベースが無ければ作らない。未来の schema と移行失敗は非ゼロで終わる |
 | `throughline runtime-errors enable --json` | Throughline所有のruntime error収集を有効化（既定OFF） |
 | `throughline runtime-errors disable --json` | Throughline所有のruntime error収集を無効化 |
 | `throughline runtime-errors snapshot --json` | boundedなlocal aggregateを読み取る（network I/Oなし） |
@@ -480,6 +487,10 @@ v0.10.4以前には `self-update` が存在しない。該当版からの初回�
 | `throughline doctor --session <id-prefix>` | 特定セッションの state/transcript ズレを診断 |
 | `throughline status` | DB 統計表示 (sessions / skeletons / bodies / details) |
 | `throughline --version` | インストール済みバージョンを表示 |
+
+v0.10.4以前には `self-update` が存在しない。該当版からの初回だけ
+`npm install --global throughline@latest` を実行し、続けて
+`throughline self-update` を実行する。以後の更新は `throughline self-update` だけで完結する。
 
 ### 製品所有のruntime error収集
 

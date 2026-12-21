@@ -36,7 +36,7 @@ monitor taskのprovisioningはgetDb後・sessions登録前に行われ、失敗�
 
 | 実file/関数 | 確認した責務・状態・作用 | 残り |
 | --- | --- | --- |
-| bin/throughline.mjs | 公開CLIのdispatch/help、hook送信triggerと固定error補足、版/内部identity。package.jsonはbinと配布filesを定義 | 各runの入力/exit全体、全入口caller/試験/設定 |
+| bin/throughline.mjs | 公開CLIのdispatch/help、hook送信triggerと固定error補足、版/内部identity。`<command> --help`は一覧のhelpから該当項だけを出し、handler・hook trigger・file/DBへ触れず終了0。未知のcommandはstderrに名前を出し終了1（hookの終了2はhostを止めるので使わない）。install/uninstall/status/doctor/monitorの未知optionは[arg-guard](../../src/cli/arg-guard.mjs)がhandlerの前に終了2で拒否。package.jsonはbinと配布filesを定義 | 各runの入力/exit全体、全入口caller/試験/設定 |
 | src/session-start.mjs:run | stdin EOF、必須session、DB session登録、前任intent、monitor task、log。Cursor foregroundだけ初回handoffと注入まで実行 | monitor provisioning、外部hook設定/callerと試験 |
 | 同:findLatestClaudePredecessor | project/session条件のDB候補を読み、実在transcript又は保存stateで前任を選ぶ。Claude以外をprefix正本で除外 | path/大小文字比較の全契約、state/derive側の保持・失敗、関連fixture |
 | src/db.mjs:getDb/initSchema/applySchemaMigrations | 製品私有DBのsingleton、WAL/timeout/journal limit/FK/schema0..12。migrationはBEGIN IMMEDIATE取得後にversionを再読し一括transaction、失敗rollback。接続初期化失敗でcloseしthrow | 全writer/readerとmigration fixture |

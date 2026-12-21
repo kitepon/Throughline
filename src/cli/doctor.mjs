@@ -2,7 +2,7 @@
  * throughline doctor — 環境チェック + セッション診断
  *
  * 通常: throughline doctor
- *   - Node.js バージョン >= 22.5
+ *   - Node.js バージョン >= 22.13
  *   - node:sqlite が使えるか
  *   - ~/.throughline/throughline.db が書き込み可能か
  *   - ~/.claude/settings.json に Throughline hook が登録されているか
@@ -779,10 +779,10 @@ export async function run(argv = []) {
   console.log('throughline doctor\n');
 
   // Node.js バージョン
-  await check('Node.js >= 22.5', () => {
+  await check('Node.js >= 22.13', () => {
     const [major, minor] = process.versions.node.split('.').map(Number);
-    if (major < 22 || (major === 22 && minor < 5)) {
-      throw new Error(`Node.js ${process.versions.node} — 22.5 以上が必要`);
+    if (major < 22 || (major === 22 && minor < 13)) {
+      throw new Error(`Node.js ${process.versions.node} — 22.13 以上が必要`);
     }
     return process.versions.node;
   });

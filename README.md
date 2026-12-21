@@ -13,58 +13,10 @@
 
 **English** · [日本語](README.ja.md)
 
-> **Cut ~90% of Claude Code's context usage while keeping nearly all the memory.**
+> **Cut ~90% of your AI coding assistant's context usage (Claude Code, Codex, Grok, Cursor, Antigravity CLI) while keeping nearly all the memory.**
 > Throughline separates conversation by **type, not time** — humans-readable text stays, machine-generated tool output retires to SQLite. Same decisions, same context, 90% lighter.
 
 Built and maintained by [Quo](https://x.com/QLyun35332) at [kitepon.dev](https://kitepon.dev/en).
-
-## Automatic continuation (Codex Desktop and Claude Code)
-
-Automatic continuation replaces the host's own auto-compaction. Before compaction runs, Throughline stops the old turn, starts a successor conversation in the same project with the memory injected, and sends one continuation instruction. It is **off by default**; the commands below enable, inspect and disable it per host. The full behavior, constraints and ADR links are in [README.ja.md](README.ja.md#codex-desktopの自動継続) (Japanese) and in the [ADRs](docs/adr/).
-
-```bash
-# Codex Desktop (default host)
-throughline auto-handoff enable --project /absolute/project/path
-throughline auto-handoff status --json
-throughline auto-handoff disable
-
-# Claude Code
-throughline auto-handoff enable --host claude --project /absolute/project/path
-throughline auto-handoff status --host claude --json
-throughline auto-handoff disable --host claude
-```
-
-- **Scope:** omit `--project` to cover every project. Codex and Claude settings are independent. Manual `/compact`, compaction inside a subagent and `claude -p` script runs are never continued automatically.
-- **Codex Desktop:** `enable` registers the `PreCompact(auto)` hook and checks its approval through the official API. Verified on real macOS, Windows (from 0.16.6) and Linux (from 0.16.7) Codex Desktop; VS Code and CLI are unverified. A bundled Codex 0.162 or newer needs Throughline 0.16.7 or newer.
-- **Claude Code:** `enable` registers the `PreCompact`, `PreToolUse` and `Stop` hooks (`disable` removes them). Each tool call and each turn end runs one extra hook, which returns immediately in non-successor conversations. Linux and macOS use `claude --bg`; Windows starts a hidden terminal directly.
-- **Memory handed over:** the latest 20 turns as L2 full text, older turns as L1. Tool results and thinking are not injected; `auto-handoff detail` returns the frozen L2/L3 by handoff ID, origin and turn, also across A→B→C chains.
-- **Safe failure:** if the summary is not ready within 20 seconds, or a worker fails to start, Throughline warns and leaves the old turn, goal and compaction untouched; it does not record a successful handoff. After the old turn is stopped, failures and unknown results keep a fixed reason code and never resend the instruction automatically. A running Codex goal (`/goal`) defers the switch (`handoff_active_goal_conditional_resume_unavailable`; [ADR 0070](docs/adr/0070-codex-memory-preparation-before-source-stop.md)). A failure opens a local explanation page.
-- **Old conversations:** input that reaches a handed-off Claude conversation is blocked and forwarded to the successor ([ADR 0062](docs/adr/0062-claude-handed-off-conversation-blocks-input.md), [ADR 0063](docs/adr/0063-claude-handed-off-input-is-forwarded-to-successor.md)). Moving the successor into Claude Desktop is opt-in via `THROUGHLINE_AUTO_HANDOFF_OPEN=origin|desktop|off` ([ADR 0051](docs/adr/0051-claude-successor-desktop-move-is-opt-in.md)).
-
-```bash
-throughline auto-handoff status --operation <handoff-id> --json
-throughline auto-handoff resume --operation <handoff-id> --json   # Codex; same handoff and known successor are reused
-throughline auto-handoff successor --thread <codex-thread-id> --json                 # read-only: current continuation
-throughline auto-handoff successor --host claude --thread <claude-session-id> --json
-```
-
-`current_thread_id` (Codex) or `current_session_id` (Claude) is the current continuation, or the given ID itself when there is no successor. While `pending.in_flight` is true (Claude: `pending.state` is `requested`) a handoff is in progress.
-
-Evidence and verification scope: [Codex](https://github.com/kitepon/Throughline/blob/main/evidence/2026-10-03-codex-auto-continuation.md), [Windows](https://github.com/kitepon/Throughline/blob/main/evidence/2026-10-08-windows-codex-auto-handoff.md), [Linux](https://github.com/kitepon/Throughline/blob/main/evidence/2026-10-08-linux-codex-auto-handoff.md), [Claude Code](https://github.com/kitepon/Throughline/blob/main/evidence/2026-10-05-claude-auto-handoff.md).
-
-## Ownership boundary
-
-This repository owns installation, configuration, state, schema and migrations,
-diagnostics, recovery, updates, and release decisions. Throughline works on its
-own through the documented CLI and does not require a factory controller.
-[dotagents](https://github.com/kitepon/dotagents) may wire Throughline into the
-kitepon.dev development factory, but it integrates the product rather than
-owning its state or controlling its lifecycle.
-Hosts choose where state lives with `THROUGHLINE_HOME`, ask where it is with
-`throughline storage locate --json`, and back it up with `throughline storage export`;
-they never read or write inside it by their own knowledge of the layout
-([ADR 0073](docs/adr/0073-storage-location-and-export-contract.md)).
-MarkItDown is a separately managed third-party CLI.
 
 ## In 30 seconds
 
@@ -86,7 +38,7 @@ current window — it starts a new Terminal seat. See below.
 
 Cursor is also a first-class host. `throughline install` upserts
 `sessionStart` / `beforeSubmitPrompt` / `stop` into `~/.cursor/hooks.json` and
-leaves factory hooks in place. Capture reads Cursor `agent-transcripts` jsonl.
+leaves other tools' existing hooks in place. Capture reads Cursor `agent-transcripts` jsonl.
 Handoff injection uses `sessionStart` `additional_context`. `/tl` does not
 auto-launch a successor Cursor chat — the next new conversation drinks the
 baton. See [ADR 0022](docs/adr/0022-cursor-host-capture.md).
@@ -154,6 +106,54 @@ chain member with zero bodies) does not spawn — open a fresh chat, exchange
 one or two turns, then `/tl`.
 
 </details>
+
+## Automatic continuation (Codex Desktop and Claude Code)
+
+Automatic continuation replaces the host's own auto-compaction. Before compaction runs, Throughline stops the old turn, starts a successor conversation in the same project with the memory injected, and sends one continuation instruction. It is **off by default**; the commands below enable, inspect and disable it per host. The full behavior, constraints and ADR links are in [README.ja.md](README.ja.md#codex-desktopの自動継続) (Japanese) and in the [ADRs](docs/adr/).
+
+```bash
+# Codex Desktop (default host)
+throughline auto-handoff enable --project /absolute/project/path
+throughline auto-handoff status --json
+throughline auto-handoff disable
+
+# Claude Code
+throughline auto-handoff enable --host claude --project /absolute/project/path
+throughline auto-handoff status --host claude --json
+throughline auto-handoff disable --host claude
+```
+
+- **Scope:** omit `--project` to cover every project. Codex and Claude settings are independent. Manual `/compact`, compaction inside a subagent and `claude -p` script runs are never continued automatically.
+- **Codex Desktop:** `enable` registers the `PreCompact(auto)` hook and checks its approval through the official API. Verified on real macOS, Windows (from 0.16.6) and Linux (from 0.16.7) Codex Desktop; VS Code and CLI are unverified. A bundled Codex 0.162 or newer needs Throughline 0.16.7 or newer.
+- **Claude Code:** `enable` registers the `PreCompact`, `PreToolUse` and `Stop` hooks (`disable` removes them). Each tool call and each turn end runs one extra hook, which returns immediately in non-successor conversations. Linux and macOS use `claude --bg`; Windows starts a hidden terminal directly.
+- **Memory handed over:** the latest 20 turns as L2 full text, older turns as L1. Tool results and thinking are not injected; `auto-handoff detail` returns the frozen L2/L3 by handoff ID, origin and turn, also across A→B→C chains.
+- **Safe failure:** if the summary is not ready within 20 seconds, or a worker fails to start, Throughline warns and leaves the old turn, goal and compaction untouched; it does not record a successful handoff. After the old turn is stopped, failures and unknown results keep a fixed reason code and never resend the instruction automatically. A running Codex goal (`/goal`) defers the switch (`handoff_active_goal_conditional_resume_unavailable`; [ADR 0070](docs/adr/0070-codex-memory-preparation-before-source-stop.md)). A failure opens a local explanation page.
+- **Old conversations:** input that reaches a handed-off Claude conversation is blocked and forwarded to the successor ([ADR 0062](docs/adr/0062-claude-handed-off-conversation-blocks-input.md), [ADR 0063](docs/adr/0063-claude-handed-off-input-is-forwarded-to-successor.md)). Moving the successor into Claude Desktop is opt-in via `THROUGHLINE_AUTO_HANDOFF_OPEN=origin|desktop|off` ([ADR 0051](docs/adr/0051-claude-successor-desktop-move-is-opt-in.md)).
+
+```bash
+throughline auto-handoff status --operation <handoff-id> --json
+throughline auto-handoff resume --operation <handoff-id> --json   # Codex; same handoff and known successor are reused
+throughline auto-handoff successor --thread <codex-thread-id> --json                 # read-only: current continuation
+throughline auto-handoff successor --host claude --thread <claude-session-id> --json
+```
+
+`current_thread_id` (Codex) or `current_session_id` (Claude) is the current continuation, or the given ID itself when there is no successor. While `pending.in_flight` is true (Claude: `pending.state` is `requested`) a handoff is in progress.
+
+Evidence and verification scope: [Codex](https://github.com/kitepon/Throughline/blob/main/evidence/2026-10-03-codex-auto-continuation.md), [Windows](https://github.com/kitepon/Throughline/blob/main/evidence/2026-10-08-windows-codex-auto-handoff.md), [Linux](https://github.com/kitepon/Throughline/blob/main/evidence/2026-10-08-linux-codex-auto-handoff.md), [Claude Code](https://github.com/kitepon/Throughline/blob/main/evidence/2026-10-05-claude-auto-handoff.md).
+
+## Ownership boundary
+
+This repository owns installation, configuration, state, schema and migrations,
+diagnostics, recovery, updates, and release decisions. Throughline works on its
+own through the documented CLI and does not require a factory controller.
+[dotagents](https://github.com/kitepon/dotagents) may wire Throughline into the
+kitepon.dev development factory, but it integrates the product rather than
+owning its state or controlling its lifecycle.
+Hosts choose where state lives with `THROUGHLINE_HOME`, ask where it is with
+`throughline storage locate --json`, and back it up with `throughline storage export`;
+they never read or write inside it by their own knowledge of the layout
+([ADR 0073](docs/adr/0073-storage-location-and-export-contract.md)).
+MarkItDown is a separately managed third-party CLI.
 
 ## How it compares
 
@@ -876,24 +876,11 @@ actual reply body remain intact.
 
 | Command                                        | What it does                                                 |
 | ---------------------------------------------- | ------------------------------------------------------------ |
-| `throughline install`                          | Register Claude user hooks/slash commands, the global Codex UserPromptSubmit/PostToolUse/Stop hooks, the global `$throughline` Codex skill, `~/.grok/hooks/throughline.json`, and the current VS Code monitor task when applicable |
+| `throughline install`                          | Register Claude user hooks/slash commands, the global Codex UserPromptSubmit/PostToolUse/Stop hooks, the global `$throughline` Codex skill, `~/.grok/hooks/throughline.json`, `~/.cursor/hooks.json`, `~/.gemini/config/hooks.json` (Antigravity CLI), and the current VS Code monitor task when applicable |
 | `throughline install --project`                | Register Claude hooks/slash commands in this repo only       |
 | `throughline install --own-files`              | Place only the slash commands and the `$throughline` Codex skill, for a host that writes the shared hook files itself from `throughline harness-entries --json` (ADR 0074) |
 | `throughline self-update [--json]`             | Update the official npm package, verify that public PATH resolves to that new CLI/version, reapply product-owned integrations, migrate an existing database, and verify public diagnostics in one call |
-| `throughline uninstall`                        | Remove Throughline-managed Claude hooks/slash commands, only the Throughline-managed Codex hook, and the `$throughline` Codex skill |
-
-On Windows, self-update installs the official release in a private npm prefix and
-promotes changed files at the existing public CLI path. It leaves identical native
-libraries used by active terminals untouched and rolls back file changes on an I/O
-failure. New Claude terminals use a verified runtime outside the npm installation.
-A changed legacy native library that is still locked causes an explicit update
-failure; the updater never stops a conversation. Recovery backups are kept under
-`~/.throughline/recovery/package-updates/`. See
-[Windows update recovery](docs/adr/0071-windows-update-with-live-terminals.md).
-
-Versions before v0.10.5 do not contain `self-update`. Upgrade those versions
-once with `npm install --global throughline@latest`, then run
-`throughline self-update`. Later updates use `throughline self-update` alone.
+| `throughline uninstall`                        | Remove Throughline-managed hooks (Claude, Codex, Grok, Cursor, Antigravity CLI), the slash commands, and the `$throughline` Codex skill |
 | `throughline monitor [--all] [--session <id>]` | Run the multi-session token monitor                          |
 | `throughline monitor --diag`                   | Dump TTY/columns/env diagnostics (for debugging monitor render bugs) |
 | `throughline detail [<date>T]<time>`           | Retrieve L2 body text and L3 tool I/O for a turn (see below) |
@@ -947,6 +934,19 @@ once with `npm install --global throughline@latest`, then run
 | `throughline trim --execute --host codex`      | Explicit diagnostic Codex current-thread rollback + Throughline DB memory inject; bare `$throughline` does not run this automatically |
 | `throughline status`                           | Print DB statistics (sessions, skeletons, bodies, details)   |
 | `throughline --version`                        | Print the installed version                                  |
+
+On Windows, self-update installs the official release in a private npm prefix and
+promotes changed files at the existing public CLI path. It leaves identical native
+libraries used by active terminals untouched and rolls back file changes on an I/O
+failure. New Claude terminals use a verified runtime outside the npm installation.
+A changed legacy native library that is still locked causes an explicit update
+failure; the updater never stops a conversation. Recovery backups are kept under
+`~/.throughline/recovery/package-updates/`. See
+[Windows update recovery](docs/adr/0071-windows-update-with-live-terminals.md).
+
+Versions before v0.10.5 do not contain `self-update`. Upgrade those versions
+once with `npm install --global throughline@latest`, then run
+`throughline self-update`. Later updates use `throughline self-update` alone.
 
 ### Product-owned runtime error collection
 

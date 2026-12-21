@@ -256,7 +256,7 @@ function keepSourceAfterPreparationFailure(db, id, code) {
 }
 
 function sourceContinuationWarning(code, threadId) {
-  return `Throughlineの引き継ぎ準備が失敗しました: ${code}。元の会話は停止せず、Codexの処理を継続します。引き継ぎは完了していません。同じ担当との会話をここで続けてください。\ncodex://threads/${threadId}\n子作業の管理は担当が行います。`;
+  return `Throughlineの引き継ぎ準備が失敗しました: ${code}。元の会話は停止せず、Codexの処理を継続します。引き継ぎは完了していません。元の会話をここで続けてください。\ncodex://threads/${threadId}\n子作業は元の会話が管理します。`;
 }
 
 /** 要求の例外も停止許可ではない。保存済みの作用・所有が無いと確認できる時だけ元を継続する。 */
@@ -282,7 +282,7 @@ export function codexHandoffRequestFailureResult(cause, payload, { databasePath 
   }
   return safe ? { status: 'failed', reason: code, continue: true, systemMessage: sourceContinuationWarning(code, threadId) }
     : { status: 'failed', reason: code, continue: false,
-      stopReason: `Throughline自動継続の要求が失敗しました: ${code}。既存の引き継ぎの所有・配送が未確認のため、元の会話の作業を停止しています。担当が保存済みの後継と配送状態を確認してください。` };
+      stopReason: `Throughline自動継続の要求が失敗しました: ${code}。既存の引き継ぎの所有・配送が未確認のため、元の会話の作業を停止しています。保存済みの後継と配送状態を確認してください。` };
 }
 
 function summarizerFailure(cause) {
@@ -855,16 +855,23 @@ export function renderAutoHandoffFailure(operation) {
   const escape = text => String(text).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const canResume = operation.state === 'failed' && !operation.mutation_stage &&
     operation.runtime?.sourceStopGate?.authorized !== false && operation.error_code !== 'handoff_source_advanced';
-  return `<!doctype html><html lang="ja"><meta charset="utf-8"><title>Throughline 引き継ぎ失敗</title>
-<style>body{font:18px system-ui;max-width:800px;margin:64px auto;padding:24px;color:#20252b;background:#f6f7f9}code{word-break:break-all}</style>
+  const reasons = {
+    handoff_worker_failed: '引き継ぎを進める作業プロセスが失敗しました。',
+    handoff_worker_start_failed: '引き継ぎを進める作業プロセスを起動できませんでした。',
+    handoff_target_open_failed: '後継の会話を画面で開けませんでした。',
+    handoff_preparation_timeout: '記憶の準備が時間内に終わりませんでした。',
+  };
+  const link = id => `<a href="codex://threads/${escape(id)}">`;
+  return `<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Throughline 引き継ぎ失敗</title>
+<style>body{font:18px system-ui;max-width:800px;margin:64px auto;padding:24px;color:#20252b;background:#f6f7f9;overflow-wrap:anywhere}code{word-break:break-all}h1{font-size:1.6em}a{display:block;padding:8px 0}@media(max-width:480px){body{margin:16px auto;padding:12px}h1{font-size:1.3em}}</style>
 <h1>自動継続を完了できませんでした</h1><p>引き継ぎは下記の工程で止まっています。タスクと記録を確認してください。</p>
-<p><a href="codex://threads/${escape(operation.source_thread_id)}">同じ担当の元の会話を開く</a>${operation.target_thread_id ? ` / <a href="codex://threads/${escape(operation.target_thread_id)}">保存された後継の会話を開く</a>` : ''}</p>
-${operation.target_thread_id ? '<p>後継の表示と会話可能な状態を確認してください。</p>' : '<p>後継の会話は確認されていません。子作業の管理は担当が行います。会話の窓口を子やworkerへ変更する必要はありません。</p>'}
-<p>理由: <code>${escape(operation.error_code)}</code></p><p>引き継ぎID: <code>${escape(operation.handoff_id)}</code></p>
+<p>${link(operation.source_thread_id)}元の会話を開く</a>${operation.target_thread_id ? `${link(operation.target_thread_id)}保存された後継の会話を開く</a>` : ''}</p>
+${operation.target_thread_id ? '<p>後継の表示と会話可能な状態を確認してください。</p>' : '<p>後継の会話は確認されていません。子作業は元の会話が管理するので、会話先を子作業へ切り替える必要はありません。</p>'}
+<p>理由: <code>${escape(operation.error_code)}</code></p>${reasons[operation.error_code] ? `<p>${reasons[operation.error_code]}</p>` : ''}<p>引き継ぎID: <code>${escape(operation.handoff_id)}</code></p>
 ${operation.error_code === 'handoff_summarizer_backend_failed' ? '<p>記憶の要約に使うCodex CLIが失敗しました。通信の断、利用上限、認証切れなどで起きます。会話の記録と入力は失われていません。Codex CLIが使える様になった後、旧タスクへ入力すると、引き継ぎをもう一度始めます。</p>' : ''}
 ${operation.runtime?.goalCarry?.paused ? '<p>旧タスクのゴール（/goal）は、同じターンが繰り返されない様に一時停止にしてあります。引き継ぎを再開して後継が動けば、ゴールは後継へ運ばれます。旧タスクのまま続ける時は、旧タスクでゴールを再開してください。</p>' : ''}
-<p>状態: ${escape(operation.state)} / 停止した工程: ${escape(operation.resume_state)}</p>
-<p>確認: <code>throughline auto-handoff status --operation ${escape(operation.handoff_id)}</code></p>
+<p>状態: <code>${escape(operation.state)}</code> / 停止した工程: <code>${escape(operation.resume_state ?? '-')}</code></p>
+<p>確認: <code>throughline auto-handoff status --operation ${escape(operation.handoff_id)} --json</code></p>
 ${canResume ? `<p>元の会話に追加の作業がないことと原因の解消を確認してから、同じ要求を再開: <code>throughline auto-handoff resume --operation ${escape(operation.handoff_id)}</code></p>` : '<p>この要求を繰り返さず、元の会話と保存済みの状態を確認してください。</p>'}
 <p>送信結果が不明な場合は観測だけを行い、指示を自動で再送しません。</p>`;
 }
