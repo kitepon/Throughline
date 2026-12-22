@@ -559,6 +559,6 @@ Hook subcommands (called by Claude Code / Codex):
   throughline codex-hook stop Codex Stop hook
   throughline codex-hook pre-compact Codex auto-compaction hook (stop and continue)
   throughline claude-forward-wait Stop hook (Claude auto-handoff: forward input sent to a handed-off conversation)
-  throughline antigravity-hook stop Antigravity CLI Stop hook
+  throughline antigravity-hook <session-start|stop>  Antigravity CLI hooks
 `;
 }

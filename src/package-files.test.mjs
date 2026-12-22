@@ -15,6 +15,7 @@ test('npm package files include Claude and Codex agent surfaces', () => {
     '!src/**/*-test-helper.mjs',
     '!src/**/*-test-fixture.mjs',
     'codex/skills/',
+    'antigravity/skills/',
     '.claude/commands/',
     'docs/',
     'rag/',

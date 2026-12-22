@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync, symlinkSync, realpathSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import {
   buildCodexPostToolUseHookCommand,
@@ -971,7 +971,7 @@ test('install は、入れる側の PATH が変わっても Codex hook の命令
   }
 });
 
-test('Antigravity install and E1 share a Stop group and uninstall preserves other groups', async () => {
+test('Antigravity install and E1 share one hook group and uninstall preserves other groups', async () => {
   const home = makeTempHome();
   const restoreOutput = silence();
   try {
@@ -984,11 +984,22 @@ test('Antigravity install and E1 share a Stop group and uninstall preserves othe
     await run();
     const entries = harnessEntries({ home: home.resolved, antigravity: true }).hooks.antigravity;
     assert.match(entries.throughline.Stop[0].command, /antigravity-hook stop$/);
+    assert.match(entries.throughline.SessionStart[0].command, /antigravity-hook session-start$/);
+    const skill = join(home.resolved, '.gemini', 'config', 'skills', 'tl', 'SKILL.md');
+    assert.match(readFileSync(skill, 'utf8'), /throughline-managed-skill/);
     assert.deepEqual(JSON.parse(readFileSync(file)), { ...other, ...entries });
     await run();
     assert.deepEqual(JSON.parse(readFileSync(file)), { ...other, ...entries });
     await run(['--uninstall']);
     assert.deepEqual(JSON.parse(readFileSync(file)), other);
+    assert.equal(existsSync(skill), false);
+
+    // A user's own tl skill is neither overwritten nor removed.
+    mkdirSync(dirname(skill), { recursive: true });
+    writeFileSync(skill, 'my own skill');
+    await run();
+    await run(['--uninstall']);
+    assert.equal(readFileSync(skill, 'utf8'), 'my own skill');
   } finally {
     restoreOutput();
     home.restore();

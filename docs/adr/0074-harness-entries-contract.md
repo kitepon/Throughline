@@ -67,8 +67,8 @@ BellTeam's applied message for Throughline arrived on 2026-11-14 (#1447 LIVE, bo
 byte-equal). Throughline retires its shared writes for BellTeam seat homes by giving the one writer a
 contracted install that touches only Throughline's own files:
 
-- `throughline install --own-files` writes `~/.claude/commands/tl.md`, `~/.claude/commands/sc-detail.md`
-  and `~/.codex/skills/throughline/` (with `--project`: the project's `.claude/commands/` only, as
+- `throughline install --own-files` writes `~/.claude/commands/tl.md`, `~/.claude/commands/sc-detail.md`,
+  `~/.gemini/config/skills/tl/SKILL.md` (ADR 0082) and `~/.codex/skills/throughline/` (with `--project`: the project's `.claude/commands/` only, as
   `install --project` does). It writes nothing that E1 carries or that another product shares:
   `~/.claude/settings.json`, `~/.codex/hooks.json`, `~/.codex/config.toml`, `~/.cursor/hooks.json`,
   `~/.grok/hooks/throughline.json`, and no `.vscode/tasks.json`.
@@ -101,8 +101,8 @@ flowchart LR
   Builders --> E1[bellteam.harness-entries.v1]
   E1 --> Host[BellTeam writes the shared CLI files]
   Builders --> Install[install writes CLI files directly, standalone]
-  Pkg[(package .claude/commands/ and codex/skills/)] --> Own[install --own-files]
-  Own --> OwnFiles[(~/.claude/commands/tl.md, sc-detail.md,\n~/.codex/skills/throughline/)]
+  Pkg[(package .claude/commands/, codex/skills/, antigravity/skills/)] --> Own[install --own-files]
+  Own --> OwnFiles[(~/.claude/commands/tl.md, sc-detail.md,\n~/.codex/skills/throughline/,\n~/.gemini/config/skills/tl/)]
 ```
 
 ## Consequences

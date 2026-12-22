@@ -45,9 +45,12 @@ Handoff injection uses `sessionStart` `additional_context`. `/tl` does not
 auto-launch a successor Cursor chat — the next new conversation drinks the
 baton. See [ADR 0022](docs/adr/0022-cursor-host-capture.md).
 
-Antigravity CLI records completed prompts and final replies through its native
-`Stop` hook in `~/.gemini/config/hooks.json`. A launcher can carry those
-turns into a fresh session using the existing read-only [handoff context](#read-only-handoff-context-for-local-launchers).
+Antigravity CLI is also covered. `throughline install` adds `SessionStart` and
+`Stop` hooks to `~/.gemini/config/hooks.json` and a `/tl` skill. Prompts, final
+replies and tool input/output are recorded; type `/tl`, then start a new
+conversation in the same project to carry the memory over. Antigravity has no
+compaction event, so there is no automatic continuation. Launchers can also use
+the read-only [handoff context](#read-only-handoff-context-for-local-launchers).
 See [Antigravity capture and handoff](docs/architecture/antigravity-capture.md).
 
 <details>

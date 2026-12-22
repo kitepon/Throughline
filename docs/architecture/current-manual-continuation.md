@@ -4,7 +4,7 @@
 
 ## 対応host
 
-Throughlineは5つのhostを捕捉する。Claude Code・Codex・Grok・Cursor・Antigravity CLIで、各hostの実装は`src/hosts/`にある。導入は[src/cli/install.mjs](../../src/cli/install.mjs)が行い、Antigravity CLIのStop hookは`antigravity-hook stop`として`~/.gemini/config/hooks.json`へ登録する（[Antigravity捕捉](antigravity-capture.md)）。
+Throughlineは5つのhostを捕捉する。Claude Code・Codex・Grok・Cursor・Antigravity CLIで、各hostの実装は`src/hosts/`にある。導入は[src/cli/install.mjs](../../src/cli/install.mjs)が行い、Antigravity CLIのhookは`antigravity-hook session-start`と`stop`として`~/.gemini/config/hooks.json`へ登録する（[Antigravity捕捉](antigravity-capture.md)）。
 
 | host | 実装 | 本ファイルの手動継続・trimとの関係 |
 | --- | --- | --- |

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
 
 const bin = fileURLToPath(new URL('../../bin/throughline.mjs', import.meta.url));
 
@@ -80,4 +81,62 @@ test('Antigravity hook failures are logged like the other hosts and never exit 2
   assert.ok(existsSync(log));
   assert.match(readFileSync(log, 'utf8'), /HOOK_ANTIGRAVITY_FAILED/);
   assert.equal(run(['antigravity-hook', 'bogus']).status, 1);
+});
+
+test('Antigravity /tl hands the memory and tool I/O to the next new conversation once', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'throughline-agy-handoff-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const project = join(root, 'project');
+  mkdirSync(project);
+  const env = { ...process.env, THROUGHLINE_HOME: join(root, 'memory') };
+  delete env.AITERM_AGENT_LAUNCH_ID;
+  const run = (event, conversationId, payload = {}) => spawnSync(process.execPath, [bin, 'antigravity-hook', event], {
+    cwd: project, encoding: 'utf8', env,
+    input: JSON.stringify({ conversationId, cwd: project, workspacePaths: [project], ...payload }),
+  });
+  const id = (n) => `${String(n).repeat(8)}-0000-4000-8000-000000000000`;
+  const log = (conversationId) => join(root, conversationId, '.system_generated', 'logs', 'transcript_full.jsonl');
+  const at = (n) => new Date(Date.UTC(2026, 11, 22, 0, 0, n)).toISOString();
+  const row = (step_index, type, extra) => ({ step_index, type, source: type === 'USER_INPUT' ? 'USER_EXPLICIT' : 'MODEL',
+    status: 'DONE', created_at: at(step_index), ...extra });
+  const rows = [
+    row(0, 'USER_INPUT', { content: 'Remember the harbor route' }),
+    row(1, 'PLANNER_RESPONSE', { thinking: 'look first', tool_calls: [{ name: 'read_file', args: { Path: 'a' } }, { name: 'run_command', args: { c: 'b' } }] }),
+    row(2, 'GENERIC', { content: 'first tool result' }),
+    row(3, 'GENERIC', { content: 'second tool result' }),
+    row(4, 'PLANNER_RESPONSE', { content: 'The harbor route is noted' }),
+  ];
+  const stop = (conversationId, list, payload) => {
+    mkdirSync(dirname(log(conversationId)), { recursive: true });
+    writeFileSync(log(conversationId), list.map(x => JSON.stringify(x)).join('\n') + '\n');
+    return run('stop', conversationId, { transcriptPath: log(conversationId), terminationReason: 'NO_TOOL_CALL', ...payload });
+  };
+  const start = (conversationId, payload) => {
+    const result = run('session-start', conversationId, payload);
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+
+  assert.equal(stop(id(1), rows).status, 0);
+  assert.deepEqual(start(id(2)), {}, 'no baton, no injection');
+  const tl = [...rows, row(5, 'USER_INPUT', { content: '/tl' }), row(6, 'PLANNER_RESPONSE', { content: 'set' })];
+  assert.equal(stop(id(1), tl, { lastUserInput: '/tl' }).status, 0);
+  assert.deepEqual(start(id(3), { rootConversationId: id(9) }), {}, 'a subagent leaves the baton');
+  const injected = start(id(4)).injectSteps[0].systemMessage.systemMessage;
+  assert.match(injected, /harbor route/);
+  assert.deepEqual(start(id(4)), {}, 'a replayed event does not inject twice');
+  assert.deepEqual(start(id(5)), {}, 'the baton is consumed once');
+
+  // The old conversation keeps talking into the successor's memory.
+  const later = [...tl, row(7, 'USER_INPUT', { content: 'late note' }), row(8, 'PLANNER_RESPONSE', { content: 'late answer' })];
+  assert.equal(stop(id(1), later).status, 0);
+  const db = new DatabaseSync(join(root, 'memory', 'throughline.db'));
+  const owners = db.prepare("SELECT DISTINCT session_id FROM bodies WHERE text IN ('late note', 'Remember the harbor route')").all();
+  assert.deepEqual(owners.map(r => r.session_id), [`antigravity:${id(4)}`]);
+  const details = db.prepare('SELECT kind, tool_name, output_text FROM details ORDER BY id').all();
+  assert.deepEqual(details.filter(d => d.kind === 'tool_output').map(d => [d.tool_name, d.output_text]),
+    [['read_file', 'first tool result'], ['run_command', 'second tool result']]);
+  assert.equal(details.filter(d => d.kind === 'thinking').length, 1);
+  assert.equal(details.filter(d => d.kind === 'tool_input').length, 2);
+  db.close(); // before the temp directory is removed (Windows)
 });

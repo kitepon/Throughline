@@ -10,6 +10,12 @@ shipped to npm but were not individually tagged on GitHub.
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-22
+
+### Added
+
+- Antigravity CLI: `/tl` hands the memory to the next new conversation through a `SessionStart` hook, and `Stop` records thinking and tool input/output (L3) and runs the lazy L1 summary, like the other hosts (ADR 0082). `install` adds the hook and a `tl` skill.
+
 ## [0.24.3] - 2026-12-22
 
 ### Security
@@ -3107,7 +3113,8 @@ two attempts, instrument first instead of patching again.
 
 ---
 
-[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.24.3...HEAD
+[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.25.0...HEAD
+[0.25.0]: https://github.com/kitepon/Throughline/compare/v0.24.3...v0.25.0
 [0.24.3]: https://github.com/kitepon/Throughline/compare/v0.24.2...v0.24.3
 [0.24.2]: https://github.com/kitepon/Throughline/compare/v0.24.1...v0.24.2
 [0.24.1]: https://github.com/kitepon/Throughline/compare/v0.24.0...v0.24.1

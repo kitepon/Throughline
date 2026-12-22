@@ -42,8 +42,11 @@ Cursor も first-class host である。`throughline install` は `~/.cursor/hoo
 capture は Cursor の `agent-transcripts` jsonl。注入は sessionStart の
 `additional_context`。`/tl` 後継の自動起動はしない。
 
-Antigravity CLI は、`~/.gemini/config/hooks.json` の `Stop` hook で完了した prompt と最終応答を記録する。launcher は既存の read-only の引き継ぎ文脈で、そのターンを新しい会話へ運べる。[Antigravity の記録と引き継ぎ](docs/architecture/antigravity-capture.md)を参照。
-[ADR 0022](docs/adr/0022-cursor-host-capture.md) を正とする。
+Antigravity CLI も対応しています。`throughline install` が `~/.gemini/config/hooks.json` に
+`SessionStart` と `Stop` の hook を、あわせて `/tl` の skill を置きます。prompt・最終回答・
+ツールの入出力を記録し、`/tl` と打ってから同じ project で新しい会話を始めると、記憶が引き継がれます。
+Antigravity には圧縮のイベントが無いため、自動継続はありません。launcher からは読み取り専用の
+引き継ぎ context も使えます。詳細は [Antigravity の取り込みと引き継ぎ](docs/architecture/antigravity-capture.md)。
 
 <details>
 <summary><b>Grok も併用する場合</b> Grok hooks も登録される — クリックで詳細</summary>

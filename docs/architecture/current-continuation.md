@@ -12,7 +12,7 @@
 | Codex | `~/.codex/hooks.json`。hookは記録とmonitor状態の更新だけを行い、自動refreshは行わない | [codex](../../src/hosts/codex.mjs) | 自動引継ぎ(下記) |
 | Grok | `grok-continue` | [grok](../../src/hosts/grok.mjs) | read-only公開contextから新sessionを起動 |
 | Cursor | `~/.cursor/hooks.json` (sessionStart / beforeSubmitPrompt / stop) | [cursor](../../src/hosts/cursor.mjs) | 記録と公開context |
-| Antigravity CLI | `antigravity-hook stop`。`~/.gemini/config/hooks.json`の `throughline` group | [antigravity](../../src/hosts/antigravity.mjs) | 記録と公開context。詳細は[Antigravity capture](antigravity-capture.md) |
+| Antigravity CLI | `antigravity-hook session-start` / `stop`。`~/.gemini/config/hooks.json`の `throughline` group | [antigravity](../../src/hosts/antigravity.mjs) | 記録、`/tl`と新会話への注入、公開context。詳細は[Antigravity capture](antigravity-capture.md) |
 
 ## Claude: 停止許可・起動・受領・表示は別の状態
 
