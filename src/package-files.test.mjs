@@ -9,6 +9,11 @@ test('npm package files include Claude and Codex agent surfaces', () => {
   assert.deepEqual(packageJson.files, [
     'bin/',
     'src/',
+    '!src/**/*.test.mjs',
+    '!src/test-env.mjs',
+    '!src/test-temp-dir.mjs',
+    '!src/**/*-test-helper.mjs',
+    '!src/**/*-test-fixture.mjs',
     'codex/skills/',
     '.claude/commands/',
     'docs/',
