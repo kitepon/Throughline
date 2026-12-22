@@ -76,7 +76,12 @@ jobs:
         shell: bash
         run: |
           # ワークツリー外へ取得する（リポ内に置くと変更ファイルとして拾われる）。
-          git clone --depth 1 --branch v0.3.37 https://github.com/kitepon/testgate.git "${{ runner.temp }}/testgate"
+          # v0.3.37 は動かせるタグなので、その commit を直接取得する（SEC-279）。
+          TESTGATE_SHA=a847b74301bb1324c9c64739795113c3f3637a1d
+          git init -q "${{ runner.temp }}/testgate"
+          git -C "${{ runner.temp }}/testgate" fetch -q --depth 1 https://github.com/kitepon/testgate.git "$TESTGATE_SHA"
+          git -C "${{ runner.temp }}/testgate" checkout -q FETCH_HEAD
+          test "$(git -C "${{ runner.temp }}/testgate" rev-parse HEAD)" = "$TESTGATE_SHA"
           # 名指しのファイルは passthrough に落ちるので、単体は別実行にしてディレクトリだけ渡す。
           node --test scripts/verify-release-commit.test.mjs
           node "${{ runner.temp }}/testgate/bin/testgate.mjs" run \

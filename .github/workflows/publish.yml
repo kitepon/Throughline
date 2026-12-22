@@ -8,12 +8,11 @@ on:
       - 'v*'
 
 permissions:
-  id-token: write
   contents: read
 
 jobs:
-  publish:
-    # Trusted Publishing は GitHub-hosted runner だけが対象。
+  # 依存の解決と全試験は OIDC トークンの無い job で行う（SEC-280）。
+  test:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -28,5 +27,28 @@ jobs:
       - name: tag と package version の一致
         run: test "${GITHUB_REF_NAME}" = "v$(node -p 'require("./package.json").version')"
       - run: npm install --ignore-scripts --no-package-lock --no-audit --no-fund
-      # prepublishOnly が既定ブランチ祖先と全試験を検査する。
-      - run: npm publish
+      - run: npm run verify:release-commit
+      - run: node scripts/test.mjs --full
+
+  publish:
+    needs: test
+    # Trusted Publishing は GitHub-hosted runner だけが対象。
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
+      - name: tag と package version の一致
+        run: test "${GITHUB_REF_NAME}" = "v$(node -p 'require("./package.json").version')"
+      # 依存を入れない。試験は上の job が済ませたので、第三者のコードをトークンのある場所で動かさない。
+      - run: npm run verify:release-commit
+      - run: npm publish --ignore-scripts

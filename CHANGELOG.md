@@ -10,6 +10,11 @@ shipped to npm but were not individually tagged on GitHub.
 
 ## [Unreleased]
 
+### Security
+
+- CI clones testgate at a fixed commit instead of the movable tag `v0.3.37`, and fails if `HEAD` differs (SEC-279).
+- The publish workflow runs dependency install and the full tests in a job without the OIDC token; the `publish` job installs nothing and runs `npm publish --ignore-scripts` (SEC-280).
+
 ## [0.24.2] - 2026-12-21
 
 ### Security
