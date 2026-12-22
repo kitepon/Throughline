@@ -19,6 +19,7 @@ import childProcess from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { linkSync, rmSync, writeFileSync } from 'node:fs';
 import { platform as hostPlatform } from 'node:os';
+import { resolveProgram } from './resolve-program.mjs';
 
 export const WINDOWS_ACL_TIMEOUT_MS = 15_000;
 
@@ -60,7 +61,9 @@ export function createWindowsPrivateFile(path) {
 }
 
 function runWindowsAclScript(path, directory, script) {
-  const result = childProcess.spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+  const pwsh = resolveProgram('pwsh.exe');
+  if (pwsh === null) throw new Error('Windows owner-only ACL verification failed');
+  const result = childProcess.spawnSync(pwsh, ['-NoProfile', '-NonInteractive', '-Command', script], {
     env: { ...process.env, THROUGHLINE_ACL_PATH: path, THROUGHLINE_ACL_DIRECTORY: directory ? '1' : '0' },
     stdio: 'ignore', timeout: WINDOWS_ACL_TIMEOUT_MS, windowsHide: true,
   });

@@ -4,6 +4,7 @@ import { updateWindowsPackage } from '../os/windows-package-update.mjs';
 import { dirname, join, posix, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { psQuote } from '../os/powershell-quote.mjs';
 import { spawnPortableSync } from '../os/portable-spawn-sync.mjs';
 import { dataRoot } from '../storage-roots.mjs';
 
@@ -46,7 +47,7 @@ function commandResult(runner, command, args, env, platform) {
 
 function windowsCommandResult(runner, command, args, env, platform) {
   const quoted = [command, ...args]
-    .map((value) => `'${value.replaceAll("'", "''")}'`)
+    .map(psQuote)
     .join(' ');
   const script = `& ${quoted}; ` +
     'if ($null -eq $LASTEXITCODE) { exit 1 }; exit $LASTEXITCODE';

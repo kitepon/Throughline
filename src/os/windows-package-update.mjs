@@ -1,5 +1,5 @@
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
-  readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+  readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, isAbsolute, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
@@ -102,20 +102,75 @@ function removeCompletedJournals(recoveryRoot, target) {
   }
 }
 
+const LOCK_WITHOUT_OWNER_MS = 60_000; // owner.json is written right after the lock folder is made
+const LOCK_MAX_AGE_MS = 30 * 60_000; // no update takes this long; past it a recycled pid cannot keep the lock
+
+function alive(pid) {
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return error.code !== 'ESRCH'; }
+}
+
+function readOwner(lock) {
+  try { return JSON.parse(readFileSync(join(lock, 'owner.json'), 'utf8')); } catch { return null; }
+}
+
+/** A lock whose owner is gone (SEC-283): dead pid, or no valid owner.json for a minute, or older than the longest update. */
+function lockIsStale(lock) {
+  const owner = readOwner(lock);
+  const valid = Number.isInteger(owner?.pid) && owner.pid > 0;
+  const age = Date.now() - (valid && Number.isFinite(owner.startedAt) ? owner.startedAt : statSync(lock).mtimeMs);
+  if (age > LOCK_MAX_AGE_MS) return true;
+  return valid ? !alive(owner.pid) : age > LOCK_WITHOUT_OWNER_MS;
+}
+
+/** The previous updater died inside promoteWindowsPackage: put every saved file back (idempotent) and close the journal. */
+function recoverInterruptedJournals(recoveryRoot, target) {
+  if (!existsSync(recoveryRoot) || !lstatSync(recoveryRoot).isDirectory()) return;
+  for (const entry of readdirSync(recoveryRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(entry.name)) continue;
+    const journal = join(recoveryRoot, entry.name), path = join(journal, 'journal.json');
+    let state;
+    try { state = JSON.parse(readFileSync(path, 'utf8')); } catch { continue; }
+    if (state.schema !== 'throughline.package_update_journal.v1' || state.target !== target || state.phase !== 'promoting' ||
+        !Array.isArray(state.entries)) continue;
+    for (const item of [...state.entries].reverse()) {
+      if (item.existed) atomicWrite(join(target, item.rel), readFileSync(join(journal, 'before', item.rel)));
+      else rmSync(join(target, item.rel), { force: true });
+    }
+    state.phase = 'rolled_back';
+    atomicWrite(path, `${JSON.stringify(state)}\n`);
+  }
+}
+
+function takeLock(lock) {
+  try { mkdirSync(lock); return false; }
+  catch (error) { if (error.code !== 'EEXIST' || !lockIsStale(lock)) throw error; }
+  // rename is atomic: of two updaters that find the same stale lock only one moves it
+  const gone = `${lock}.stale-${process.pid}-${randomUUID()}`;
+  renameSync(lock, gone);
+  rmSync(gone, { recursive: true, force: true });
+  mkdirSync(lock);
+  return true;
+}
+
 /** npm still resolves, downloads, verifies and installs dependencies, in a private prefix. */
 export function updateWindowsPackage({ target, version, beforeVersion, npm, recoveryRoot, stderr }) {
   const lock = join(dirname(target), '.throughline-update-lock');
-  mkdirSync(lock); // Existing/stale owner is an explicit failure; never steal its lock.
-  let scratch;
+  // A live owner is an explicit failure; a lock whose owner is gone is taken over (SEC-283).
+  const tookOver = takeLock(lock);
   const journal = join(recoveryRoot, randomUUID());
+  const token = randomUUID(); // release only a lock that is still ours
+  writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, token, startedAt: Date.now(), target, journal }));
+  let scratch;
   let rollbackFailed = false;
   try {
+    // a torn promotion is put back first, so it cannot look like a version change
+    if (tookOver) recoverInterruptedJournals(recoveryRoot, target);
     if (beforeVersion && JSON.parse(readFileSync(join(target, 'package.json'))).version !== beforeVersion) {
       throw new Error('installed_version_changed');
     }
     removeCompletedJournals(recoveryRoot, target);
     scratch = mkdtempSync(join(tmpdir(), 'throughline-update-'));
-    writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, target, journal }));
     const result = npm(['install', '--global', '--prefix', scratch, `throughline@${version}`, '--no-audit', '--no-fund']);
     if (result.error || result.status !== 0) {
       throw new Error('staged_package_install_failed');
@@ -140,7 +195,7 @@ export function updateWindowsPackage({ target, version, beforeVersion, npm, reco
       if (scratch) rmSync(scratch, { recursive: true, force: true });
       if (!rollbackFailed) rmSync(journal, { recursive: true, force: true });
     } finally {
-      if (!rollbackFailed) rmSync(lock, { recursive: true });
+      if (!rollbackFailed && readOwner(lock)?.token === token) rmSync(lock, { recursive: true });
     }
   }
 }

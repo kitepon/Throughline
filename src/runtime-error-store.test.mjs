@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import childProcess, { spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { testTempDir } from './test-temp-dir.mjs';
 
 import {
@@ -18,7 +18,7 @@ import {
   resolveRuntimeError,
   setRuntimeErrorCollectionEnabled,
 } from './runtime-error-store.mjs';
-import { applyWindowsPrivateAcl, verifyWindowsPrivateAcl } from './os/windows-acl-test-helper.mjs';
+import { applyWindowsPrivateAcl, installFakePwsh, verifyWindowsPrivateAcl } from './os/windows-acl-test-helper.mjs';
 
 const TEST_PLATFORM = process.platform === 'win32' ? 'win32' : 'darwin';
 
@@ -127,6 +127,7 @@ test('runtime error store: one Windows mutation spends ACL processes only on dis
   box.env.OS = 'Windows_NT';
   enableCollection(box);
   const calls = [];
+  installFakePwsh(t);
   t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
     calls.push({ command, args, options });
     return { status: 0, signal: null, error: undefined };
@@ -135,7 +136,7 @@ test('runtime error store: one Windows mutation spends ACL processes only on dis
 
   assert.equal(observeRuntimeError({ code: 'HOOK_CODEX_FAILED' }, options).status, 'recorded');
   assert.equal(calls.length, 3, 'new directory, lock, and store each require one apply+verify process');
-  assert.ok(calls.every((call) => call.command === 'pwsh.exe'));
+  assert.ok(calls.every((call) => basename(call.command) === 'pwsh.exe'));
   calls.length = 0;
 
   assert.equal(observeRuntimeError({ code: 'HOOK_CODEX_FAILED' }, options).status, 'recorded');
@@ -151,6 +152,7 @@ test('runtime error store: Windows lock file reaches its final path only after i
   const applied = new Set();
   const exposed = [];
   // 同時に走る別のhookは、lockが見えた時点でそのACLを検証する。ACL processの起動を、その検証が入りうる瞬間として見る。
+  installFakePwsh(t);
   t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
     if (existsSync(lockPath) && !applied.has(statSync(lockPath, { bigint: true }).ino)) exposed.push(options.env.THROUGHLINE_ACL_PATH);
     if (args.at(-1).includes('Set-Acl')) applied.add(statSync(options.env.THROUGHLINE_ACL_PATH, { bigint: true }).ino);
@@ -170,6 +172,7 @@ test('runtime error store: Windows temporary ACL failure leaves the previous ato
   enableCollection(box);
   let calls = 0;
   let failAt = Number.POSITIVE_INFINITY;
+  installFakePwsh(t);
   t.mock.method(childProcess, 'spawnSync', () => {
     calls += 1;
     return { status: calls === failAt ? 1 : 0, signal: null, error: undefined };

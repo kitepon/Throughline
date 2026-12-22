@@ -973,6 +973,10 @@ function stopOutput(record, dir) {
     ? `Throughline: 後継は作られましたが、継続を確認できません（${record.error_code}）。重複実行を避けるため再配送していません。`
     : record.successor?.short_id
     ? handedOffReason(record, dir)
+    : record.error_code || record.state === 'unknown'
+    // 後継を確認できていない時に、後継が裏で続けていると言わない（旧い会話を止める理由は、重複実行を避ける事だけ）
+    ? `Throughline: 後継の会話の起動を確認できませんでした${record.error_code ? `（${record.error_code}）` : ''}。重複して実行しないよう、この会話の道具は止めています。` +
+      '`claude agents` の一覧を確かめるか、新しい会話を開いて、保存された記憶から続けてください。'
     : `Throughlineが、自動圧縮の代わりに新しい会話へ引き継ぎます（引き継ぎID: ${record.handoff_id}）。` +
       (record.desktop?.wanted
         ? '後継の会話は裏で作業を続け、そのターンを終えた時にClaude Desktopへ開きます。途中の様子は `claude agents` の一覧で見られます。'

@@ -15,7 +15,7 @@
  */
 
 import { readFileSync, writeFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, readdirSync, copyFileSync, unlinkSync, rmSync } from 'node:fs';
-import { join, dirname, resolve, delimiter } from 'node:path';
+import { join, dirname, resolve, delimiter, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { claudeConfigDir, codexHome } from '../host-homes.mjs';
@@ -422,7 +422,7 @@ function uninstallCodexSkills(skillsDir) {
  */
 export function resolveThroughlineOnPath(env = process.env) {
   const pathEnv = env.PATH || env.Path || '';
-  const dirs = pathEnv.split(delimiter).filter(Boolean);
+  const dirs = pathEnv.split(delimiter).filter((dir) => dir && isAbsolute(dir)); // a relative entry is the working folder
   const exts = process.platform === 'win32'
     ? (env.PATHEXT || '.EXE;.CMD;.BAT').split(';').filter(Boolean)
     : [''];

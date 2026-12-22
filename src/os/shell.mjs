@@ -5,6 +5,8 @@
  * escape を別実装していたため集約する。
  */
 
+import { psQuote } from './powershell-quote.mjs';
+
 /** POSIX shell single-quote escape */
 export function shQuote(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`;
@@ -16,6 +18,6 @@ export function appleString(value) {
 }
 
 export function nodeCliCommand(nodePath, scriptPath, args, platform = process.platform) {
-  const quote = platform === 'win32' ? value => `'${String(value).replaceAll("'", "''")}'` : shQuote;
+  const quote = platform === 'win32' ? psQuote : shQuote;
   return (platform === 'win32' ? '& ' : '') + [nodePath, scriptPath, ...args].map(quote).join(' ');
 }

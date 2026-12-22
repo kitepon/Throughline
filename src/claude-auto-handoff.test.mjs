@@ -527,6 +527,9 @@ test('最初の道具: 起動結果の待機期限は失敗と偽らずunknown�
   assert.equal(output.continue, false);
   const record = readClaudeAutoHandoff(SESSION, dir);
   assert.deepEqual([record.state, record.error_code], ['unknown', 'handoff_source_wait_timeout']);
+  // 後継を確認できていない: 後継が裏で続けているとは言わない
+  assert.match(output.stopReason, /後継の会話の起動を確認できませんでした（handoff_source_wait_timeout）.*道具は止めています.*claude agents.*新しい会話/);
+  assert.doesNotMatch(output.stopReason, /裏で作業を続けます/);
 }));
 
 test('Stop: 圧縮を止めた後、道具を呼ばずにターンが終わったら記録を取り下げる', () => withDir(async dir => {

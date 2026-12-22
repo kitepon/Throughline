@@ -9,11 +9,12 @@ import { readClaudeTerminalRemoteControl, startClaudeTerminal, startWindowsClaud
 test('terminal: explicit session, no daemon, no screen output, capability responses and observed exit', async () => {
   let data, exit, invocation;
   const writes=[];
+  const bin=mkdtempSync(join(tmpdir(),'tl-claude-bin-'));writeFileSync(join(bin,'claude'),'',{mode:0o755});
   const terminal=await startClaudeTerminal(['--bg','--remote-control=continuation','--model','haiku','original prompt'], {
-    sessionId:'a41a97ae-6b2a-421b-b2d5-1a0b07988d06',cwd:'/fixture',env:{PATH:'',CLAUDE_BG_BACKEND:'daemon',KEPT:'yes'},platform:'linux',
+    sessionId:'a41a97ae-6b2a-421b-b2d5-1a0b07988d06',cwd:'/fixture',env:{PATH:bin,CLAUDE_BG_BACKEND:'daemon',KEPT:'yes'},platform:'linux',
     loadPty:async()=>({spawn:(...args)=>{invocation=args;return {pid:123,onData:f=>{data=f},onExit:f=>{exit=f},write:s=>writes.push(s)}}}),
   });
-  assert.equal(invocation[0],'claude');
+  assert.equal(invocation[0],join(bin,'claude'));rmSync(bin,{recursive:true,force:true});
   assert.equal(invocation[1].includes('--bg'),false);
   assert.deepEqual(invocation[1].slice(0,2),['--session-id','a41a97ae-6b2a-421b-b2d5-1a0b07988d06']);
   assert.equal(invocation[1].includes('--remote-control=continuation'),true);

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import {
   COMPLETED_TURN_RECEIPT_LIMIT,
   COMPLETED_TURN_RECEIPT_LOCK_TIMEOUT_MS,
@@ -16,7 +16,7 @@ import {
 } from './completed-turn-receipts.mjs';
 import { seedCompletedTurnReceiptStore } from './completed-turn-receipts-test-fixture.mjs';
 import { DatabaseSync } from 'node:sqlite';
-import { verifyWindowsPrivateAcl } from './os/windows-acl-test-helper.mjs';
+import { installFakePwsh, verifyWindowsPrivateAcl } from './os/windows-acl-test-helper.mjs';
 
 function sandbox() {
   const root = mkdtempSync(join(tmpdir(), 'throughline-completed-receipts-'));
@@ -143,6 +143,7 @@ test('completed turn receipt: one Windows mutation spends ACL processes only on 
   const box = sandbox();
   const env = { OS: 'Windows_NT', HOME: box.root, USERPROFILE: box.root };
   const calls = [];
+  installFakePwsh(t);
   t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
     calls.push({ command, args, options });
     return { status: 0, signal: null, error: undefined };
@@ -152,7 +153,7 @@ test('completed turn receipt: one Windows mutation spends ACL processes only on 
   try {
     writeCompletedTurnReceipt(input(1), options);
     assert.equal(calls.length, 3, 'new directory, lock, and store each require one apply+verify process');
-    assert.ok(calls.every((call) => call.command === 'pwsh.exe'));
+    assert.ok(calls.every((call) => basename(call.command) === 'pwsh.exe'));
     calls.length = 0;
 
     writeCompletedTurnReceipt(input(2), options);
@@ -170,6 +171,7 @@ test('completed turn receipt: Windows lock file reaches its final path only afte
   const applied = new Set();
   const exposed = [];
   // 同時に走る別のhookは、lockが見えた時点でそのACLを検証する。ACL processの起動を、その検証が入りうる瞬間として見る。
+  installFakePwsh(t);
   t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
     if (existsSync(lockPath) && !applied.has(statSync(lockPath, { bigint: true }).ino)) exposed.push(options.env.THROUGHLINE_ACL_PATH);
     if (args.at(-1).includes('Set-Acl')) applied.add(statSync(options.env.THROUGHLINE_ACL_PATH, { bigint: true }).ino);
@@ -191,6 +193,7 @@ test('completed turn receipt: Windows temporary ACL failure leaves the previous 
   const env = { OS: 'Windows_NT', HOME: box.root, USERPROFILE: box.root };
   let calls = 0;
   let failAt = Number.POSITIVE_INFINITY;
+  installFakePwsh(t);
   t.mock.method(childProcess, 'spawnSync', () => {
     calls += 1;
     return { status: calls === failAt ? 1 : 0, signal: null, error: undefined };
@@ -343,6 +346,7 @@ test('completed turn receipt: Windows batch validates ACLs once and preserves th
   const env = { OS: 'Windows_NT', HOME: box.root, USERPROFILE: box.root };
   const calls = [];
   let failReplacement = false;
+  installFakePwsh(t);
   t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
     calls.push(options.env.THROUGHLINE_ACL_PATH);
     return { status: failReplacement && options.env.THROUGHLINE_ACL_PATH.endsWith('.tmp') ? 1 : 0 };

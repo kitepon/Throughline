@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { delimiter, dirname, isAbsolute, join } from 'node:path';
 
 import { readHandoffContext, readSessionProjectPath } from './handoff-context.mjs';
 import { shQuote } from '../os/shell.mjs';
@@ -38,7 +38,7 @@ export function resolveGrokBin({
   const homeBin = join(home, '.grok', 'bin', 'grok');
   if (exists(homeBin)) return homeBin;
   for (const dir of String(env.PATH ?? '').split(delimiter)) {
-    if (!dir) continue;
+    if (!dir || !isAbsolute(dir)) continue; // a relative entry is the working folder
     const candidate = join(dir, 'grok');
     if (exists(candidate)) return candidate;
   }

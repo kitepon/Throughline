@@ -1,6 +1,6 @@
 /** Host hook command spelling and executable identity; no configuration writes. */
 import { existsSync, realpathSync } from 'node:fs';
-import { join, dirname, resolve, delimiter } from 'node:path';
+import { join, dirname, resolve, delimiter, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -26,7 +26,7 @@ export function resolveCodexHookNodePath({
 } = {}) {
   const execRealpath = safeRealpath(execPath, realpath);
   const pathEnv = env.PATH || env.Path || '';
-  const dirs = pathEnv.split(delimiter).filter(Boolean);
+  const dirs = pathEnv.split(delimiter).filter((dir) => dir && isAbsolute(dir)); // a relative entry is the working folder
   const names = platform === 'win32'
     ? ['node.exe', 'node.cmd', 'node.bat', 'node']
     : ['node'];

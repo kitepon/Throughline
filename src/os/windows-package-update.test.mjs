@@ -137,3 +137,48 @@ test('ordinary update reclaims only completed journals for this target', () => {
     for (const [id, , , keep] of cases) assert.equal(existsSync(join(f.journal, id)), keep);
   } finally { rmSync(f.work, { recursive: true, force: true }); }
 });
+
+
+test('a lock whose owner is gone is taken over; a live or young one is not (SEC-283)', async () => {
+  const { utimesSync } = await import('node:fs');
+  const make = (f, owner, ageMs) => {
+    const lock = join(f.work, '.throughline-update-lock'); mkdirSync(lock);
+    if (owner) writeFileSync(join(lock, 'owner.json'), JSON.stringify(owner));
+    const when = new Date(Date.now() - ageMs); utimesSync(lock, when, when);
+    return lock;
+  };
+  const run = (f) => updateWindowsPackage({ target: f.target, beforeVersion: '1.2.3', version: '1.2.4', recoveryRoot: f.journal,
+    stderr: { write() {} }, npm: () => ({ status: 1 }) });
+  const dead = 2 ** 22 + 12345; // above the pid range of every supported OS
+  for (const [name, owner, age, takenOver] of [
+    ['live owner', { pid: process.pid }, 0, false], ['dead owner', { pid: dead }, 0, true],
+    ['no owner, young', null, 1000, false], ['no owner, old', null, 2 * 3600000, true],
+    ['live owner, past the longest update (recycled pid)', { pid: process.pid, startedAt: Date.now() - 31 * 60_000 }, 0, true],
+    ['live owner, started a minute ago', { pid: process.pid, startedAt: Date.now() - 60_000 }, 0, false]]) {
+    const f = fixture();
+    try {
+      const lock = make(f, owner, age);
+      if (takenOver) assert.throws(() => run(f), /staged_package_install_failed/, name);
+      else assert.throws(() => run(f), /EEXIST/, name);
+      assert.equal(existsSync(lock), !takenOver, name + ': the taker releases its own lock, a refused one is left alone');
+    } finally { rmSync(f.work, { recursive: true, force: true }); }
+  }
+});
+
+test('taking over a dead updater rolls back a journal left in promoting (SEC-283)', () => {
+  const f = fixture();
+  try {
+    const lock = join(f.work, '.throughline-update-lock'); mkdirSync(lock);
+    writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: 2 ** 22 + 12345 }));
+    // the dead updater replaced bin/throughline.mjs and added new.js, then stopped
+    const id = '11111111-2222-3333-4444-555555555555', journal = join(f.journal, id);
+    f.write(journal, 'before/bin/throughline.mjs', '1.2.3');
+    writeFileSync(join(journal, 'journal.json'), JSON.stringify({ schema: 'throughline.package_update_journal.v1', target: f.target,
+      phase: 'promoting', entries: [{ rel: 'bin/throughline.mjs', existed: true, incoming: true }, { rel: 'new.js', existed: false, incoming: true }] }));
+    f.write(f.target, 'bin/throughline.mjs', 'half-written'); f.write(f.target, 'new.js', 'added');
+    assert.throws(() => updateWindowsPackage({ target: f.target, beforeVersion: '1.2.3', version: '1.2.4', recoveryRoot: f.journal,
+      stderr: { write() {} }, npm: () => ({ status: 1 }) }), /staged_package_install_failed/);
+    assert.equal(readFileSync(join(f.target, 'bin/throughline.mjs'), 'utf8'), '1.2.3');
+    assert.equal(existsSync(join(f.target, 'new.js')), false);
+  } finally { rmSync(f.work, { recursive: true, force: true }); }
+});
