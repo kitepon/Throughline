@@ -1,45 +1,51 @@
 # Antigravity CLI capture and handoff
 
-Throughline owns capture and projection. Antigravity CLI owns the source log and the
-Stop event. A standalone installation manages the `throughline` group in
-`~/.gemini/config/hooks.json`. BellTeam Runtime is the sole writer on managed seats
-and installs the same named group from Throughline's E1 descriptor by passing
-`--antigravity`. The default descriptor remains readable by earlier hosts.
+Throughline owns capture, handoff and projection. Antigravity CLI owns the source log, the hook
+events and skills. A standalone installation manages the `throughline` group in
+`~/.gemini/config/hooks.json` and the `tl` skill. BellTeam Runtime is the sole writer of the shared
+hook file on managed seats and installs the same group from Throughline's E1 descriptor by passing
+`--antigravity`. Decisions and the state table are in
+[ADR 0082](../adr/0082-antigravity-handoff-and-full-capture.md).
 
 ## Functions
 
 | Port | Responsibility |
 | --- | --- |
-| `install`, `uninstall`, `harness-entries --json --antigravity` | Build one native Stop group. Standalone installation manages only that group. In BellTeam, Runtime provisions it in the ACP worker's effective home. |
-| `antigravity-hook stop` | Read one native payload on stdin. Verify the conversation and workspace binding, then read the Antigravity-owned JSONL at `transcriptPath`. Return an empty decision so the turn stops normally. |
-| Local Throughline DB | Commit the latest successful prompt and final answer as one L2 pair in the `antigravity:<conversationId>` session. The original prompt step index supplies the stable turn identity. Keep the existing fork isolation and source timestamps. |
-| `handoff-context --project <path> --json --disclosure silent --sessions recent` | Select and render saved pairs through the existing read-only v1 contract. BellTeam owns startup-file preparation and launch. |
+| `install`, `uninstall`, `harness-entries --json --antigravity` | One group: `{"throughline": {"SessionStart": [command], "Stop": [command]}}`. `install` and `install --own-files` place `~/.gemini/config/skills/tl/SKILL.md`; a symlink or a file without the Throughline marker is left alone. |
+| `antigravity-hook session-start` | For a new top-level conversation, consume the project baton, merge the predecessor and answer `injectSteps` with one system message. Subagents, forks, replayed events and projects without a baton answer `{}`. |
+| `antigravity-hook stop` | Write the baton when the last input is `/tl`. On success, commit the latest prompt and final answer as L2 (following `merged_into`), then L3 from the same turn and the shared lazy L1 step. |
+| `handoff-context --project <path> --json --disclosure silent --sessions recent` | Read-only v1 context for launchers. BellTeam owns startup-file preparation and launch. |
 
 ## Data flow
 
 ```mermaid
 flowchart LR
-  Install[Standalone installer or managed E1 writer] --> Hooks[Antigravity native Stop group]
-  ACP[ACP and CLI workspace conversation] --> Transcript[Antigravity JSONL]
-  ACP -->|Successful Stop JSON| Capture[Throughline Antigravity Stop]
-  Hooks --> ACP
-  Transcript -->|Latest explicit user and final assistant response| Capture
-  Capture -->|Atomic L2 pair, same THROUGHLINE_HOME| DB[(Throughline DB)]
-  DB -->|Project-filtered completed turns| Context[handoff-context v1]
-  Context -->|Recent context| BellTeam[BellTeam prepares fresh Antigravity session]
+  Install[Standalone installer or managed E1 writer] --> Hooks[Native SessionStart and Stop group]
+  Installer[install] --> Skill[tl skill]
+  New[New conversation] -->|SessionStart| Start[session-start]
+  Start -->|consume baton, merge| DB[(Throughline DB)]
+  Start -->|systemMessage| New
+  Conversation[Conversation] -->|/tl via skill| Conversation
+  Conversation -->|Stop| Capture[stop]
+  Transcript[Antigravity JSONL] --> Capture
+  Capture -->|baton, L2, L3, L1| DB
+  DB --> Context[handoff-context v1 / recall / detail]
 ```
 
-Capture is synchronous on Stop so a normal completed ACP prompt is readable by the
-next startup. A cancelled or failed turn adds no pair. A missing transcript, invalid
-binding, or database write failure leaves existing memory intact and reports a fixed
-diagnostic without quoting conversation text. Repeated Stop invocations for the
-same prompt are idempotent. The supported capture boundary is a successful Stop
-event after the hook is configured. The Antigravity log remains read-only and prior
-turns without a Stop receipt are outside this capture boundary. The product stores
-plain prompt and final-answer text as L2.
+## Capture boundary
 
-The native shape and flush boundary were confirmed with Antigravity CLI 1.5.20 in
-both headless and ACP modes on Linux. The payload is authoritative for the log
-location: ACP 1.5.20 supplies `transcript_full.jsonl`, while the public hook
-contract names `transcript.jsonl`. See
-[Google Antigravity Hooks](https://antigravity.google/docs/hooks).
+Capture is synchronous on Stop. A cancelled or failed turn adds no pair. A missing transcript,
+invalid binding or database write failure leaves existing memory intact and reports a fixed
+diagnostic without quoting conversation text. Repeated Stop invocations for the same prompt are
+idempotent. L3 holds thinking, tool input and tool output of the current turn: each tool call of a
+`PLANNER_RESPONSE` is paired with the following `MODEL`/`GENERIC` rows in order. An L3 or L1 failure
+keeps L2. Turns without a successful Stop are outside the capture boundary. The log stays read-only.
+
+## Not provided
+
+Antigravity has no compaction event and `SessionStart` carries no source, so there is no automatic
+handoff at compaction or at `/clear`. Use `/tl`.
+
+The native shapes were confirmed with Antigravity CLI 1.6.1 on Linux (headless mode). ACP 1.5.20
+supplies `transcript_full.jsonl`, while the public hook contract names `transcript.jsonl`; the payload
+decides. See [Google Antigravity Hooks](https://antigravity.google/docs/hooks).

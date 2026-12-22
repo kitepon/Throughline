@@ -14,7 +14,7 @@
  * Cursor-facing hook は ~/.cursor/hooks.json へ upsert する（工場 hook は残す）。
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, readdirSync, copyFileSync, unlinkSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, readdirSync, copyFileSync, unlinkSync, rmSync, lstatSync, rmdirSync } from 'node:fs';
 import { join, dirname, resolve, delimiter, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
@@ -311,9 +311,36 @@ function uninstallCursorHooks() {
 }
 
 function createAntigravityHooks() {
-  return { throughline: { Stop: [
-    { type: 'command', command: buildNodeHookCommand('antigravity-hook stop'), timeout: 15 },
-  ] } };
+  return { throughline: {
+    SessionStart: [{ type: 'command', command: buildNodeHookCommand('antigravity-hook session-start'), timeout: 30 }],
+    Stop: [{ type: 'command', command: buildNodeHookCommand('antigravity-hook stop'), timeout: 300 }],
+  } };
+}
+
+const ANTIGRAVITY_SKILL_SRC = join(PACKAGE_ROOT, 'antigravity', 'skills', 'tl', 'SKILL.md');
+const ANTIGRAVITY_SKILL_MARKER = '<!-- throughline-managed-skill -->';
+
+/** Adds or removes the `/tl` skill. A symlink or a file without the marker is the user's: left alone. */
+function updateAntigravitySkill(uninstall) {
+  const directory = join(homedir(), '.gemini', 'config', 'skills', 'tl');
+  const file = join(directory, 'SKILL.md');
+  const stat = (path) => lstatSync(path, { throwIfNoEntry: false });
+  const linked = stat(directory)?.isSymbolicLink();
+  const fileStat = linked ? undefined : stat(file);
+  if (linked || (fileStat && (fileStat.isSymbolicLink() ||
+      !readFileSync(file, 'utf8').includes(ANTIGRAVITY_SKILL_MARKER)))) {
+    console.warn(`  Warning: ${file} is not managed by Throughline; left untouched`);
+    return null;
+  }
+  if (uninstall) {
+    if (!fileStat) return null;
+    rmSync(file);
+    if (readdirSync(directory).length === 0) rmdirSync(directory);
+    return file;
+  }
+  mkdirSync(directory, { recursive: true });
+  copyFileSync(ANTIGRAVITY_SKILL_SRC, file);
+  return file;
 }
 
 function updateAntigravityHooks(uninstall) {
@@ -686,6 +713,7 @@ export async function run(args = []) {
     const cursor = args.includes('--project') ? null : uninstallCursorHooks();
     const antigravity = args.includes('--project') ? null : updateAntigravityHooks(true);
     const removedCodexSkills = args.includes('--project') ? [] : uninstallCodexSkills(codexSkillsDir);
+    const removedAntigravitySkill = args.includes('--project') ? null : updateAntigravitySkill(true);
     console.log('Throughline hooks を削除しました。');
     console.log(`  ${settingsPath}`);
     if (removedCommands.length > 0) {
@@ -700,7 +728,8 @@ export async function run(args = []) {
     if (cursor?.removed > 0) {
       console.log(`  Cursor hooks 削除: ${cursor.removed} (${cursor.hooksPath})`);
     }
-    if (antigravity) console.log(`  Antigravity Stop removed (${antigravity})`);
+    if (antigravity) console.log(`  Antigravity hooks removed (${antigravity})`);
+    if (removedAntigravitySkill) console.log(`  Antigravity /tl skill removed (${removedAntigravitySkill})`);
     if (removedCodexSkills.length > 0) {
       console.log(`  Codex skills 削除: ${removedCodexSkills.join(', ')} (${codexSkillsDir})`);
     }
@@ -712,9 +741,11 @@ export async function run(args = []) {
   if (args.includes('--own-files')) {
     const { installed } = installSlashCommands(commandsDir);
     const skills = args.includes('--project') ? { installed: [] } : installCodexSkills(codexSkillsDir);
+    const antigravitySkill = args.includes('--project') ? null : updateAntigravitySkill(false);
     console.log('Throughline の自分のファイルだけを配置しました（共有の設定ファイルには書いていません）');
     if (installed.length > 0) console.log(`  ${commandsDir}: ${installed.join(', ')}`);
     if (skills.installed.length > 0) console.log(`  ${codexSkillsDir}: ${skills.installed.join(', ')}`);
+    if (antigravitySkill) console.log(`  ${antigravitySkill}`);
     return;
   }
 
@@ -755,6 +786,7 @@ export async function run(args = []) {
   const grok = args.includes('--project') ? null : installGrokHooks();
   const cursor = args.includes('--project') ? null : installCursorHooks();
   const antigravity = args.includes('--project') ? null : updateAntigravityHooks(false);
+  const antigravitySkill = args.includes('--project') ? null : updateAntigravitySkill(false);
   const codexSkills = args.includes('--project') ? { installed: [], skipped: null } : installCodexSkills(codexSkillsDir);
   const monitorTask = ensureMonitorTaskFile({
     cwd: process.cwd(),
@@ -795,7 +827,8 @@ export async function run(args = []) {
     console.log('  Cursor sessionStart / beforeSubmitPrompt / stop → ~/.cursor/hooks.json（他ツールの既存hookは保持）');
   }
   if (antigravity) {
-    console.log('  Antigravity Stop → ~/.gemini/config/hooks.json');
+    console.log('  Antigravity SessionStart / Stop → ~/.gemini/config/hooks.json');
+    if (antigravitySkill) console.log(`  Antigravity /tl skill → ${antigravitySkill}`);
   }
   console.log('');
   if (installedCommands.length > 0) {

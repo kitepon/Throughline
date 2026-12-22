@@ -10,7 +10,7 @@ Throughlineは、5つのhost（Claude Code、Codex、Grok、Cursor、Antigravity
 - [手動継続・trim・app-server診断](current-manual-continuation.md): 新threadへの記憶注入とモデル開始、同threadのrollback/injectとdurable診断、通信中断/cleanup。
 - [導入・監視・診断・更新・報告](current-lifecycle.md): 製品設定と信用、複数fileの部分確定、readinessと実動作、送信受付/ack/解決。
 - [observer-check](observer-check.md): `throughline observer-check` の要求/応答schema、token、キャンセル、派生cache。
-- [Antigravity capture](antigravity-capture.md): Antigravity CLIのStop記録と読取専用の引継ぎ。
+- [Antigravity capture](antigravity-capture.md): Antigravity CLIの記録、`/tl`と新会話への注入、読取専用の引継ぎ。
 - [remote intake](remote-ingest.md): remote Claude seatの独立store。
 - [fork session isolation](fork-session-isolation.md): 読取専用forkの除外規則。
 - 設計の索引は[docs/00_overview.md](../00_overview.md)、記録/復元の図は[README](../../README.md#three-layer-memory-model)、Codex継続は[docs/05](../05_codex_first_roadmap.md)。
@@ -23,7 +23,7 @@ Throughlineは、5つのhost（Claude Code、Codex、Grok、Cursor、Antigravity
 | Codex | `codex:` | 専用capture hook（rolloutのtask_completeを根拠に記録し、monitor stateを更新する。自動refreshは行わない） | 手動new-thread、自動継続 |
 | Grok | `grok:` | 共通Stop hook | 手動継続 |
 | Cursor | `cursor:` | 共通Stop hook | SessionStart |
-| Antigravity CLI | `antigravity:` | `antigravity-hook stop`（[src/hosts/antigravity.mjs](../../src/hosts/antigravity.mjs)）。`~/.gemini/config/hooks.json` の `throughline` groupへ [install](../../src/cli/install.mjs) が登録する | 読取専用の `handoff-context` |
+| Antigravity CLI | `antigravity:` | `antigravity-hook session-start` / `stop`（[src/hosts/antigravity.mjs](../../src/hosts/antigravity.mjs)）。`~/.gemini/config/hooks.json` の `throughline` groupへ [install](../../src/cli/install.mjs) が登録する | 読取専用の `handoff-context` |
 
 adapterとidentityは[src/hosts/](../../src/hosts/)にある。prefixだけでhostを区別し、prefix無しはClaudeである。
 

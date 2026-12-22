@@ -1,6 +1,11 @@
 import { readFileSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute } from 'node:path';
 import { openDb } from '../db.mjs';
+import { writeBaton } from '../baton.mjs';
+import { registerPendingHandoff } from '../pending-handoff.mjs';
+import { resolveMergeTarget } from '../session-merger.mjs';
+import { runLazyL1Step } from '../l1-step.mjs';
+import { extractDetailBlocks } from '../transcript-reader.mjs';
 import { sameProjectPath } from '../project-path.mjs';
 import { markForkSessionFromEnv } from '../session-kind.mjs';
 import { TURN_START_PROMPT } from '../turn-start.mjs';
@@ -14,15 +19,18 @@ const SUCCESS_REASONS = new Set(['NO_TOOL_CALL', 'model_stop']);
 function latestTurn(transcript) {
   let user;
   let assistant;
+  let rows = [];
   for (const line of transcript.split('\n')) {
     if (!line.trim()) continue;
     const row = JSON.parse(line);
     if (row?.type === 'USER_INPUT' && row.source === 'USER_EXPLICIT') {
       user = row;
       assistant = undefined;
+      rows = [];
     } else if (user && row?.type === 'PLANNER_RESPONSE' && row.source === 'MODEL') {
       assistant = row;
     }
+    if (user) rows.push(row);
   }
   if (user?.status !== 'DONE' || assistant?.status !== 'DONE') return null;
   if (!Number.isSafeInteger(user.step_index) || user.step_index < 0 ||
@@ -34,23 +42,107 @@ function latestTurn(transcript) {
   const assistantAt = Date.parse(assistant.created_at);
   if (!prompt.trim() || !assistant.content.trim() || !Number.isFinite(userAt) ||
       !Number.isFinite(assistantAt)) return null;
-  return { number: user.step_index + 1, prompt, answer: assistant.content, userAt, assistantAt };
+  return { number: user.step_index + 1, prompt, answer: assistant.content, userAt, assistantAt, rows };
+}
+
+// One MODEL/GENERIC row follows each tool call of a PLANNER_RESPONSE, in call order (ADR 0082).
+// The rows are reshaped to the shared transcript entries so L3 uses one extractor.
+function toolEntries(rows, conversationId) {
+  const pending = [];
+  return rows.flatMap((row) => {
+    if (row?.source !== 'MODEL') return [];
+    const uuid = `agy:${conversationId}:${row.step_index}`;
+    if (row.type === 'PLANNER_RESPONSE') {
+      const calls = (row.tool_calls ?? []).map((call, index) => {
+        const id = `${uuid}:${index}`;
+        pending.push(id);
+        return { type: 'tool_use', id, name: call.name, input: call.args };
+      });
+      const thinking = row.thinking ? [{ type: 'thinking', thinking: row.thinking }] : [];
+      return [{ type: 'assistant', uuid, message: { content: [...thinking, ...calls] } }];
+    }
+    if (row.type !== 'GENERIC' || pending.length === 0) return [];
+    return [{ type: 'user', message: { content: [
+      { type: 'tool_result', tool_use_id: pending.shift(), content: row.content ?? row.error ?? '' },
+    ] } }];
+  });
+}
+
+function saveDetails(db, { target, origin, turn, conversationId }) {
+  const insert = db.prepare(`INSERT OR IGNORE INTO details
+      (session_id, origin_session_id, turn_number, tool_name, input_text, output_text,
+       token_count, created_at, kind, source_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  db.exec('BEGIN');
+  try {
+    for (const d of extractDetailBlocks(toolEntries(turn.rows, conversationId))) {
+      insert.run(target, origin, turn.number, d.tool_name, d.input_text, d.output_text,
+        Math.round(((d.input_text?.length ?? 0) + (d.output_text?.length ?? 0)) / 4),
+        turn.assistantAt, d.kind, d.source_id);
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+function projectOf({ conversationId, workspacePaths, cwd }) {
+  const project = cwd ?? workspacePaths?.[0];
+  if (typeof conversationId !== 'string' || !CONVERSATION_ID.test(conversationId) ||
+      typeof project !== 'string' || !isAbsolute(project) ||
+      !Array.isArray(workspacePaths) || !workspacePaths.some(path =>
+        typeof path === 'string' && isAbsolute(path) && sameProjectPath(path, project))) {
+    throw new Error('E_ANTIGRAVITY_INPUT');
+  }
+  return project;
+}
+
+/**
+ * SessionStart of a new conversation: consume the baton and return the handoff text, or null.
+ * A subagent, a fork and a replayed event get nothing (ADR 0082).
+ */
+export async function startAntigravityConversation(payload, { env = process.env, now = Date.now() } = {}) {
+  if (!payload || (payload.hookEventName && payload.hookEventName !== 'SessionStart')) {
+    throw new Error('E_ANTIGRAVITY_INPUT');
+  }
+  const project = projectOf(payload);
+  const { conversationId, rootConversationId } = payload;
+  if (rootConversationId && rootConversationId !== conversationId) return null;
+  // Imported here: the executor reaches hosts/index.mjs, which imports this file.
+  const { executeFirstPromptHandoff } = await import('../handoff-executor.mjs');
+  const sessionId = `${ANTIGRAVITY_SESSION_PREFIX}${conversationId}`;
+  const db = openDb();
+  try {
+    const inserted = db.prepare(`INSERT INTO sessions (session_id, project_path, created_at, updated_at)
+      VALUES (?, ?, ?, ?) ON CONFLICT(session_id) DO NOTHING`).run(sessionId, project, now, now);
+    if (Number(inserted.changes) === 0) return null;
+    if (markForkSessionFromEnv(db, sessionId, project, env, now) === 'marked') return null;
+    registerPendingHandoff(db, { sessionId, projectPath: project, source: 'startup', now });
+    return executeFirstPromptHandoff(db, { sessionId, projectPath: project, now }).injectionText || null;
+  } finally {
+    db.close();
+  }
 }
 
 export function captureAntigravityStop(payload, { env = process.env } = {}) {
   if (!payload || (payload.hookEventName && payload.hookEventName !== 'Stop')) {
     throw new Error('E_ANTIGRAVITY_INPUT');
   }
-  const { conversationId, transcriptPath, workspacePaths, cwd, terminationReason } = payload;
-  if (!SUCCESS_REASONS.has(terminationReason)) return;
-  const project = cwd ?? workspacePaths?.[0];
-  if (typeof conversationId !== 'string' || !CONVERSATION_ID.test(conversationId) ||
-      typeof transcriptPath !== 'string' || !isAbsolute(transcriptPath) ||
-      typeof project !== 'string' || !isAbsolute(project) ||
-      !Array.isArray(workspacePaths) || !workspacePaths.some(path =>
-        typeof path === 'string' && isAbsolute(path) && sameProjectPath(path, project))) {
-    throw new Error('E_ANTIGRAVITY_INPUT');
+  const { conversationId, transcriptPath, terminationReason, lastUserInput } = payload;
+  // The baton is the user's intent, so it is written even when the /tl turn itself failed (ADR 0082).
+  if (typeof lastUserInput === 'string' && /^\/tl(\s|$)/.test(lastUserInput.trim())) {
+    const projectPath = projectOf(payload);
+    const db = openDb();
+    try {
+      writeBaton(db, { projectPath, sessionId: `${ANTIGRAVITY_SESSION_PREFIX}${conversationId}` });
+    } finally {
+      db.close();
+    }
   }
+  if (!SUCCESS_REASONS.has(terminationReason)) return;
+  const project = projectOf(payload);
+  if (typeof transcriptPath !== 'string' || !isAbsolute(transcriptPath)) throw new Error('E_ANTIGRAVITY_INPUT');
   const logs = dirname(transcriptPath);
   const systemGenerated = dirname(logs);
   // ACP 1.5.20 supplies transcript_full.jsonl; the public hook contract names transcript.jsonl.
@@ -71,7 +163,9 @@ export function captureAntigravityStop(payload, { env = process.env } = {}) {
     db.prepare(`INSERT INTO sessions (session_id, project_path, created_at, updated_at)
       VALUES (?, ?, ?, ?) ON CONFLICT(session_id) DO NOTHING`)
       .run(sessionId, project, turn.userAt, turn.assistantAt);
-    const session = db.prepare('SELECT project_path FROM sessions WHERE session_id = ?').get(sessionId);
+    // A conversation that was handed off keeps talking into its successor's memory.
+    const { target } = resolveMergeTarget(db, sessionId);
+    const session = db.prepare('SELECT project_path FROM sessions WHERE session_id = ?').get(target);
     if (!sameProjectPath(session.project_path, project)) throw new Error('E_ANTIGRAVITY_PROJECT');
     if (markForkSessionFromEnv(db, sessionId, project, env, turn.userAt) === 'main_records_exist') {
       throw new Error('E_ANTIGRAVITY_FORK');
@@ -80,13 +174,22 @@ export function captureAntigravityStop(payload, { env = process.env } = {}) {
         (session_id, origin_session_id, turn_number, role, text, token_count, created_at, turn_start)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(session_id, origin_session_id, turn_number, role) DO NOTHING`);
-    insert.run(sessionId, sessionId, turn.number, 'user', turn.prompt, Math.round(turn.prompt.length / 4),
+    insert.run(target, sessionId, turn.number, 'user', turn.prompt, Math.round(turn.prompt.length / 4),
       turn.userAt, TURN_START_PROMPT);
-    insert.run(sessionId, sessionId, turn.number, 'assistant', turn.answer, Math.round(turn.answer.length / 4),
+    insert.run(target, sessionId, turn.number, 'assistant', turn.answer, Math.round(turn.answer.length / 4),
       turn.assistantAt, null);
     db.prepare('UPDATE sessions SET updated_at = MAX(updated_at, ?) WHERE session_id = ?')
-      .run(turn.assistantAt, sessionId);
+      .run(turn.assistantAt, target);
     db.exec('COMMIT');
+    active = false;
+    // L2 is committed; a failure below is recorded and the pair stays.
+    try {
+      saveDetails(db, { target, origin: sessionId, turn, conversationId });
+      runLazyL1Step(db, target, project);
+    } catch (error) {
+      recordRuntimeErrorBestEffort('HOOK_ANTIGRAVITY_FAILED');
+      logHookFailure('HOOK_ANTIGRAVITY_FAILED', error);
+    }
   } catch (error) {
     if (active) db.exec('ROLLBACK');
     throw error;
@@ -96,17 +199,24 @@ export function captureAntigravityStop(payload, { env = process.env } = {}) {
 }
 
 export async function runAntigravityHook(args) {
-  if (args.length !== 1 || args[0] !== 'stop') {
+  if (args.length !== 1 || !['stop', 'session-start'].includes(args[0])) {
     // Exit 1, not 2: a hook that exits 2 blocks the host (bin/throughline.mjs).
-    console.error('usage: throughline antigravity-hook stop');
+    console.error('usage: throughline antigravity-hook <session-start|stop>');
     return 1;
   }
   try {
     process.stdin.setEncoding('utf8');
     let raw = '';
     for await (const chunk of process.stdin) raw += chunk;
-    captureAntigravityStop(JSON.parse(raw.replace(/^\uFEFF/, '')));
-    console.log('{}');
+    const payload = JSON.parse(raw.replace(/^\uFEFF/, ''));
+    if (args[0] === 'session-start') {
+      const text = await startAntigravityConversation(payload);
+      if (text) antigravityHostAdapter.deliverHandoffInjection({ text });
+      else console.log('{}');
+    } else {
+      captureAntigravityStop(payload);
+      console.log('{}');
+    }
     return 0;
   } catch (error) {
     recordRuntimeErrorBestEffort('HOOK_ANTIGRAVITY_FAILED');
@@ -116,15 +226,18 @@ export async function runAntigravityHook(args) {
   }
 }
 
-// Antigravity hands off through the read-only context CLI. Its Stop is separate from the shared hooks.
+// Antigravity has its own hook entry: SessionStart injects the handoff, Stop captures.
 export const antigravityHostAdapter = Object.freeze({
   host: ANTIGRAVITY_HOST,
   matchesSessionId: isAntigravitySessionId,
   completionProjectPath: ({ cwd }) => cwd,
   waitsForStopTranscriptFlush: false,
   rewritesTranscript: false,
-  consumesHandoffAtSessionStart: false,
-  deliverHandoffInjection: () => ({ delivered: false }),
+  consumesHandoffAtSessionStart: true,
+  deliverHandoffInjection({ text, stdout = process.stdout }) {
+    stdout.write(`${JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: text } }] })}\n`);
+    return { delivered: true };
+  },
   resolveCommandPrompt: ({ prompt }) => prompt,
   afterBatonWrite: () => ({ launched: false }),
 });

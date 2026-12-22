@@ -37,14 +37,14 @@ monitor taskのprovisioningはgetDb後・sessions登録前に行い、失敗はs
 | Codex | `codex:` | 専用 `codex-hook` / `codex-capture`（下節） | 専用経路 |
 | Grok | `grok:` | 共通Stop | chat_history書換 |
 | Cursor | `cursor:` | 共通Stop | SessionStart foregroundでadditional_context JSON |
-| Antigravity CLI | `antigravity:` | `antigravity-hook stop`（[Antigravity capture](antigravity-capture.md)） | 読取専用の `handoff-context` |
+| Antigravity CLI | `antigravity:` | `antigravity-hook stop`（[Antigravity capture](antigravity-capture.md)） | `antigravity-hook session-start`のbaton注入と読取専用の `handoff-context` |
 
 ## 公開入口の対応
 
 | 実file/関数 | 責務・状態・作用 |
 | --- | --- |
 | bin/throughline.mjs | 公開CLIのdispatch/help、hook送信triggerと固定error補足、版/内部identity。`<command> --help` は一覧のhelpから該当項だけを出し、handler・hook trigger・file/DBへ触れず終了0。未知のcommandはstderrに名前を出し終了1（hookの終了2はhostを止めるので使わない）。install/uninstall/status/doctor/monitorの未知optionは[arg-guard](../../src/cli/arg-guard.mjs)がhandlerの前に終了2で拒否。`antigravity-hook stop` は[Antigravity host](../../src/hosts/antigravity.mjs)へdispatchする。package.jsonはbinと配布filesを定義 |
-| [cli/install](../../src/cli/install.mjs) | 各hostのhook設定の導入/削除。Antigravityは `~/.gemini/config/hooks.json` の `throughline` groupに `antigravity-hook stop` を登録し、`harness-entries --json --antigravity` で同じ記述子を出力する |
+| [cli/install](../../src/cli/install.mjs) | 各hostのhook設定の導入/削除。Antigravityは `~/.gemini/config/hooks.json` の `throughline` groupに `antigravity-hook session-start` と `stop` を登録し、`/tl` skillを置き、`harness-entries --json --antigravity` で同じ記述子を出力する |
 | src/session-start.mjs:run | stdin EOF、必須session、DB session登録、前任intent、monitor task、log。Cursor foregroundだけ初回handoffと注入まで実行 |
 | 同:findLatestClaudePredecessor | project/session条件のDB行を読み、実在transcript又は保存stateで前任を選ぶ。Claude以外はprefix正本で除外 |
 | src/db.mjs:getDb/initSchema/applySchemaMigrations | 製品私有DBのsingleton、WAL/timeout/journal limit/FK/schema0..13。migrationはBEGIN IMMEDIATE取得後にversionを再読し一括transaction、失敗rollback。接続初期化失敗でcloseしthrow |
@@ -190,7 +190,7 @@ CodexのL1 backend一回の失敗はhook logへ残し、復帰しない状態が
 | [hosts/codex](../../src/hosts/codex.mjs):codexHostAdapter | host registryの識別と、Claude互換入口へ流入した時の動作。専用captureは別のcodex-hook | completion project=cwd、flush待ち=true、追記前提、通常SessionStart消費=false、baton後起動無し |
 | [hosts/cursor](../../src/hosts/cursor.mjs):isCursorEnvelope/encodeCursorProjectDir/deriveCursorTranscriptPath/normalizeCursorHookPayload/cursorHostAdapter | 既知event又はversionで判定、conversation_id優先、cwd又はworkspace_roots[0]、明示path又はslugからtranscriptを導出。SessionStartで消費しadditional_context JSON返却 | beforeSubmitPromptへ注入を移さない。flush待ち無し。baton後の自動起動は無し。正規化はfile保存せず、出力後の外部取消を巻き戻さない |
 | [hosts/grok](../../src/hosts/grok.mjs):isGrokEnvelope/deriveGrokChatHistoryPath/normalizeGrokHookPayload/grokHostAdapter | camel/snake/envをClaude互換形へ。updatesではなくchat_historyを選び、commandは最新user本文でも確認。adapter注入はhistory更新、baton成功後tlだけgrok-continueへ | rewritesTranscript=true/flush待ち無し。history書換のdeliveredはliveモデルの採用を意味しない。後継起動の成否は別CLI |
-| [hosts/antigravity](../../src/hosts/antigravity.mjs):captureAntigravityStop/runAntigravityHook/antigravityHostAdapter | `antigravity-hook stop` がstdinのnative payloadを読み、conversationとworkspaceの対応を検証して、Antigravityが所有するJSONL（`transcriptPath`）の最新のpromptと最終回答を `antigravity:<conversationId>` のL2 pairとして保存する。成功時は `{}` を返しexit0 | 失敗は固定コード `E_ANTIGRAVITY_*`（不明は `E_ANTIGRAVITY_CAPTURE`）をstderrへ書きexit1。会話本文は診断に含めない。取消/失敗turnはpairを足さず、既存記憶を壊さない。同じpromptへの再Stopは冪等。adapterはSessionStart消費・注入・baton後起動・flush待ち・transcript書換を持たず、引継ぎは読取専用の `handoff-context` で行う。詳細は[Antigravity capture](antigravity-capture.md) |
+| [hosts/antigravity](../../src/hosts/antigravity.mjs):captureAntigravityStop/startAntigravityConversation/runAntigravityHook/antigravityHostAdapter。L1の1歩は共有の [l1-step](../../src/l1-step.mjs) | `antigravity-hook stop` がstdinのnative payloadを読み、conversationとworkspaceの対応を検証して、Antigravityが所有するJSONL（`transcriptPath`）の最新のpromptと最終回答を `antigravity:<conversationId>` のL2 pairとして保存する。成功時は `{}` を返しexit0 | 失敗は固定コード `E_ANTIGRAVITY_*`（不明は `E_ANTIGRAVITY_CAPTURE`）をstderrへ書きexit1。会話本文は診断に含めない。取消/失敗turnはpairを足さず、既存記憶を壊さない。同じpromptへの再Stopは冪等。adapterはSessionStart消費・注入・baton後起動・flush待ち・transcript書換を持たず、引継ぎは読取専用の `handoff-context` で行う。詳細は[Antigravity capture](antigravity-capture.md) |
 | [cli/codex-capture](../../src/cli/codex-capture.mjs):run、内部parseArgs/renderReport | bin→引数/identity→getDb→captureCodexRolloutToDb→JSON又はtext。成功status capturedだけexit0 | 引数/identity/本体例外はstderr+exit1、DB初期化作用がある。公開取消API無し。保存完了はtask完了ではない |
 | [turn-start](../../src/turn-start.mjs):classifyTurnStart/publicTurnStart、TURN_START_* | transcript-readerとobserverがuser行のhost印からprompt/self/unknownを投影。Claude scheduled印もself。Claudeの機械インターフェース（`claude -p`）で標準入力から来た依頼は `origin` を持たず `turnOrigin: "sdk"` で来るのでprompt（[ADR0075](../adr/0075-claude-machine-mode-rows.md)）。Codexの判定は別sourceにある | 旧NULL/未知はunknown、Cursor固定文だけ例外。本文の言い回しからselfを推測しない。pure分類でstateを進めない |
 | [constants](../../src/constants.mjs):DETAIL_KIND/DETAIL_KIND_VALUES | transcript-reader/sc-detailがL3保存値/既知kind判定に使用。tool_input/output/system/image/thinking | 値の変更は保存済みDB/reader/testへ届くため、別定義へ分けない |

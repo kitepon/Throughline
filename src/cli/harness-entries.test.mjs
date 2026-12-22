@@ -73,9 +73,10 @@ test('install --own-files places only Throughline\'s own files and leaves every 
   throughline(['install', '--own-files'], home, project);
   for (const name of ['tl.md', 'sc-detail.md']) assert.ok(existsSync(join(home, '.claude', 'commands', name)), name);
   assert.ok(existsSync(join(home, '.codex', 'skills', 'throughline', 'SKILL.md')));
+  assert.ok(existsSync(join(home, '.gemini', 'config', 'skills', 'tl', 'SKILL.md')));
   assert.equal(readFileSync(join(home, '.codex', 'config.toml'), 'utf8'), config);
   for (const shared of [['.claude', 'settings.json'], ['.codex', 'hooks.json'], ['.cursor', 'hooks.json'],
-    ['.grok', 'hooks', 'throughline.json'], ['.cursor'], ['.grok'], ['.gemini']]) {
+    ['.grok', 'hooks', 'throughline.json'], ['.cursor'], ['.grok'], ['.gemini', 'config', 'hooks.json']]) {
     assert.ok(!existsSync(join(home, ...shared)), shared.join('/'));
   }
   assert.ok(!existsSync(join(project, '.vscode')));
