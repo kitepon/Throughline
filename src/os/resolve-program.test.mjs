@@ -21,7 +21,8 @@ test('resolveProgram: normal case returns the absolute path found in an absolute
     const claude = s.program(s.bin, 'claude'); s.program(s.bin, 'codex.exe');
     assert.equal(resolveProgram('claude', { env: { PATH: s.bin } }), claude);
     assert.equal(resolveProgram('codex', { env: { Path: s.bin }, platform: 'win32' }), join(s.bin, 'codex.exe'));
-    assert.equal(resolveProgram('/abs/tool', { env: { PATH: '' } }), '/abs/tool');
+    const absolute = join(s.root, 'tool'); // an absolute path of this OS (X:\\... on Windows) is returned as it is
+    assert.equal(resolveProgram(absolute, { env: { PATH: '' } }), absolute);
   } finally { rmSync(s.root, { recursive: true, force: true }); }
 });
 
@@ -66,10 +67,14 @@ test('portable spawn: an unresolved program is the normal not-available failure 
     const sync = spawnPortableSync('claude', ['-p'], options);
     assert.equal(sync.error.code, 'ENOENT'); assert.equal(sync.status, null);
     const child = spawnPortable('claude', ['-p'], options);
+    const closed = new Promise((resolve) => child.on('close', (...args) => resolve(args)));
     const error = await new Promise((resolve) => child.on('error', resolve));
     assert.equal(error.code, 'ENOENT');
+    // callers attach stream listeners before the failure arrives (codex-app-server) and wait for 'close'
+    assert.equal(typeof child.stdout.on, 'function'); assert.equal(typeof child.stderr.on, 'function'); assert.equal(child.kill(), false);
+    assert.deepEqual(await closed, [-2, null]);
     assert.equal(spawnPortableSync('claude', [], { ...options, platform: 'win32' }).error.code, 'ENOENT');
-    assert.equal(spawnPortableSync('/bin/sh', ['-c', 'echo ok'], options).stdout.trim(), 'ok');
+    assert.equal(spawnPortableSync(process.execPath, ['-e', 'console.log("ok")'], { ...options, env: process.env }).stdout.trim(), 'ok');
     assert.equal(await import('node:fs').then((fs) => fs.existsSync(marker)), false, 'the planted program was not run');
   } finally { process.chdir(previous); rmSync(s.root, { recursive: true, force: true }); }
 });

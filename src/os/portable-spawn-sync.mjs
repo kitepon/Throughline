@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { existsSync } from 'node:fs';
 import { basename, dirname, extname, join } from 'node:path';
 
@@ -74,9 +75,15 @@ export function spawnPortable(command, args, options = {}) {
   try { invocation = portableInvocation(command, args, options); }
   catch (error) {
     if (error.code !== 'ENOENT') throw error;
+    // shaped like a ChildProcess whose start failed: callers attach stream listeners first, then see 'error' and 'close'
     const child = new EventEmitter();
-    Object.assign(child, { pid: undefined, stdin: null, stdout: null, stderr: null, kill: () => false });
-    process.nextTick(() => child.emit('error', error));
+    Object.assign(child, { pid: undefined, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+      kill: () => false, unref: () => child, ref: () => child });
+    process.nextTick(() => {
+      child.emit('error', error);
+      for (const stream of [child.stdin, child.stdout, child.stderr]) stream.destroy();
+      child.emit('close', -2, null);
+    });
     return child;
   }
   return spawn(...invocation);
