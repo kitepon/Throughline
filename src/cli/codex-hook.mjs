@@ -35,7 +35,8 @@ function parseArgs(argv) {
     }
   }
 
-  if (!out.event) out.event = 'stop';
+  // a missing event is a misconfigured hook command, not a Stop (F14); the failure is logged by run()
+  if (!out.event) throw new Error('codex-hook requires an event: stop, user-prompt-submit, post-tool-use or pre-compact');
   if (!['stop', 'user-prompt-submit', 'post-tool-use', 'pre-compact'].includes(out.event)) {
     throw new Error(`unknown Codex hook event: ${out.event}`);
   }

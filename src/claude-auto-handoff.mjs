@@ -923,7 +923,7 @@ export function wakeStoppedClaudeSuccessor({ record, successorSessionId, sourceS
   if (record.desktop?.state === 'opened') return skip('desktop');
   try {
     if (resolveClaudeAutoHandoffSuccessor(successorSessionId, { dir }).pending) return skip('handoff_pending');
-  } catch { return skip('handoff_pending'); }
+  } catch { return skip('handoff_record_unreadable'); } // not the same as a pending handoff (F14)
   const transcript = findSessionTranscript(record, successorSessionId);
   if (!transcript) return skip('transcript_missing'); // 無い会話 ID へ流すと、その ID で新しい会話が立つ
   try {

@@ -42,6 +42,8 @@ export function deriveGrokChatHistoryPath(projectPath, sessionId, { home = homed
 export function normalizeGrokHookPayload(payload, { home = homedir(), force = false, env = {} } = {}) {
   if (!force && !isGrokEnvelope(payload)) return payload;
   const rawSessionId = payload.sessionId ?? payload.session_id ?? env.GROK_SESSION_ID;
+  // without an id the row would be keyed `grok:undefined` and mix every such session together (F14)
+  if (typeof rawSessionId !== 'string' || !rawSessionId) throw new Error('grok hook payload has no session id');
   const hookEventName = payload.hookEventName ?? payload.hook_event_name ?? env.GROK_HOOK_EVENT;
   const cwd = typeof payload.cwd === 'string' && payload.cwd.length > 0
     ? payload.cwd
