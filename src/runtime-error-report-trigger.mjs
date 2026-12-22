@@ -10,6 +10,7 @@ import { lstatSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appConfigRoot, appStateRoot } from './storage-roots.mjs';
+import { logHookFailure } from './hook-failure-log.mjs';
 
 export const RUNTIME_ERROR_REPORT_CONFIG_SCHEMA = 'throughline.runtime_error_report_config.v1';
 export const RUNTIME_ERROR_REPORT_STATE_SCHEMA = 'throughline.runtime_error_report_state.v1';
@@ -60,6 +61,14 @@ export function triggerRuntimeErrorReportBestEffort({
   spawn = childProcess.spawn,
 } = {}) {
   try {
+    const path = defaultRuntimeErrorReportConfigPath(env);
+    let unsafe = false;
+    try { const info = lstatSync(path); unsafe = !info.isFile() || info.isSymbolicLink(); } catch { /* no config: reporting was never turned on */ }
+    if (unsafe) {
+      logHookFailure('RUNTIME_ERROR_REPORT_CONFIG_UNSAFE', new Error('the report config is a symlink or not a regular file; reporting stays off'),
+        { stderr: { write() {} } });
+      return { status: 'config_unsafe' };
+    }
     const config = readRuntimeErrorReportConfig({ env });
     if (config?.reporting.enabled !== true) return { status: 'reporting_disabled' };
     if (!attemptIsDue(defaultRuntimeErrorReportStatePath(env), now)) return { status: 'throttled' };

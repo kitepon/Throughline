@@ -24,6 +24,7 @@ The 0.24.2 security audit (Airi, phase 4, main 7a60ff9) found three blocking cla
 | no lock | update | lock + owner.json, run, release in finally |
 | lock, owner alive, under 30 minutes | update | fail (EEXIST), nothing changed |
 | lock, owner pid dead | update | take over, roll back only the `promoting` journal named by the dead owner's `owner.json`, run |
+| lock, owner pid dead, the named journal cannot be rolled back (its saved copy is missing) | update | keep the lock naming that journal and fail; every later update retries until the journal is removed by hand (no product path leaves such a journal) |
 | lock, no valid owner.json, under a minute | update | fail (an updater may still be writing it) |
 | lock, no valid owner.json over a minute, or any lock over 30 minutes | update | take over |
 | interrupted update | none | lock stays; the next update takes it over |

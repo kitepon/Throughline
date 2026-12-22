@@ -196,7 +196,7 @@ CodexのL1 backend一回の失敗はhook logへ残し、復帰しない状態が
 | [constants](../../src/constants.mjs):DETAIL_KIND/DETAIL_KIND_VALUES | transcript-reader/sc-detailがL3保存値/既知kind判定に使用。tool_input/output/system/image/thinking | 値の変更は保存済みDB/reader/testへ届くため、別定義へ分けない |
 | [decision-log](../../src/decision-log.mjs):logDecision | SessionStart/prompt-submit/Claude pre hooks→製品private判定logへJSONL追記。phaseで入口を分ける | log失敗はstderrへ出し、元操作へthrowしない。同期APIにcancel無し。生の例外を固定runtime公開schemaへ混ぜない |
 
-[completed-turn-receipts-test-fixture](../../src/completed-turn-receipts-test-fixture.mjs)と[windows-acl-test-helper](../../src/os/windows-acl-test-helper.mjs)は試験専用fixtureであり、製品公開APIではない。
+`completed-turn-receipts-test-fixture`と`windows-acl-test-helper`は試験専用fixtureであり、製品公開APIではない。
 
 ## 記録helperの補助関数
 

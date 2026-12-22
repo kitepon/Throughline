@@ -117,13 +117,13 @@ Throughline の SessionStart フックは現在 **同一 project_path の未合�
    - L48 付近: `if (source === 'clear') { mergePredecessorInto(...) }` でガード
    - 引き継がない場合も [src/session-start.mjs:41-45](../../src/session-start.mjs#L41-L45) の sessions INSERT は従来通り実行（DB には残す）
 
-2. **[src/session-merger.test.mjs](../../src/session-merger.test.mjs) にテスト追加**
+2. **`src/session-merger.test.mjs` にテスト追加**
    - `resolveMergeTarget` / `mergePredecessorInto` は現状維持（判定は session-start 側に持たせる）
    - 代わりに session-start.mjs の条件分岐をユニット化する。テストは薄めの統合で:
      - source='clear' → `mergePredecessorInto` が呼ばれ合流する
      - source='startup' → 呼ばれず前任 sessions の merged_into が NULL のまま
      - source='resume' → 同上
-   - 既存 [src/session-merger.test.mjs:121-151](../../src/session-merger.test.mjs#L121-L151) の時系列単調性テストは引き続きパスする前提
+   - 既存 `src/session-merger.test.mjs:121-151` の時系列単調性テストは引き続きパスする前提
 
 3. **[src/resume-context.mjs](../../src/resume-context.mjs) と注入ヘッダ**
    - 注入は session-start.mjs 側の `mergeResult.merged` 分岐で既に制御されているので修正不要
@@ -156,7 +156,7 @@ Throughline の SessionStart フックは現在 **同一 project_path の未合�
 
 - [src/session-start.mjs](../../src/session-start.mjs) — 主変更箇所
 - [src/session-merger.mjs](../../src/session-merger.mjs) — 参照のみ（現状維持）
-- [src/session-merger.test.mjs](../../src/session-merger.test.mjs) — テスト追加
+- `src/session-merger.test.mjs` — テスト追加
 - [src/resume-context.mjs](../../src/resume-context.mjs) — 参照のみ
 - [CLAUDE.md](https://github.com/kitepon/Throughline/blob/main/CLAUDE.md) / [docs/01_l1_l2_l3_redesign.md](../01_l1_l2_l3_redesign.md) / [README.md](../../README.md) — ドキュメント更新
 
