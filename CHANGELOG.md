@@ -15,6 +15,7 @@ shipped to npm but were not individually tagged on GitHub.
 - The Windows `self-update` lock takeover rolls back only the journal the dead updater recorded in its `owner.json`; an older `promoting` journal is never applied over a newer install, and a failed rollback keeps the lock so the next update finishes it (SEC-287).
 - The conversation store, state files, `last-diag.txt` and the L1 working folder are created 0700/0600 and narrowed when opened; `storage export` is always 0700/0600; the Windows report credential file is read only after the owner-only ACL check passes (SEC-284).
 - `SECURITY.md` names the opt-in error report, the Grok handoff temp file and the process-argument exposure of handoff text (SEC-286); the L1 summarizer `claude -p` child starts with no tools and no MCP servers, and every hook ends at the dispatcher inside it (SEC-285).
+- The npm package no longer ships the unit tests and test helpers (409 → 288 files, 3.0 MB unpacked); links from shipped docs to tests are plain code text, and `docs/06` says its open boxes are historical records (F11).
 - CI clones testgate at a fixed commit instead of the movable tag `v0.3.37`, and fails if `HEAD` differs (SEC-279).
 - The publish workflow runs dependency install and the full tests in a job without the OIDC token; the `publish` job installs nothing and runs `npm publish --ignore-scripts` (SEC-280).
 

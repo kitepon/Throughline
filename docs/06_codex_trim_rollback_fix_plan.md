@@ -10,6 +10,8 @@
 
 ## 状態
 
+未チェックの項目（`- [ ]`）は、現行 Codex CLI に same-thread repair primitive が無いため閉じていない調査記録であり、実行手順ではない。`THROUGHLINE_EXPERIMENTAL_CODEX_TRIM_EXECUTE=1` を付けた live 実行の記述は当時の記録で、通常運用では行わない。
+
 2026-05-08 update: この計画で一時導入した Codex trim execute / auto-refresh の
 過剰 blocker は解除済みです。
 

@@ -30,4 +30,4 @@ session_meta: id=親、session_id=親
 実際に失敗した2件の子rolloutでも、子自身のIDと最新turnの中断を確認できた。
 
 現行契約は[Codex自動継続の設計](../../docs/05_codex_first_roadmap.md#記憶と作業途中の情報)、
-回帰試験は[src/codex-auto-handoff.test.mjs](../../src/codex-auto-handoff.test.mjs)に置く。
+回帰試験は`src/codex-auto-handoff.test.mjs`に置く。
