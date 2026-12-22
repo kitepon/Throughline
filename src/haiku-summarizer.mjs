@@ -134,7 +134,8 @@ function summarizeWithHaiku(l2Text, prompt, env) {
   let reason = 'spawn_error'; // bounded token, never prompt or L2 text
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     try {
-      const result = spawnPortableSync('claude', ['-p', '--model', MODEL, prompt], {
+      // no tools and no MCP servers: the text comes from outside and is only summarized (SEC-285); --tools is variadic, so a flag follows it
+      const result = spawnPortableSync('claude', ['-p', '--model', MODEL, '--tools', '', '--strict-mcp-config', prompt], {
         input: l2Text,
         encoding: 'utf8',
         timeout: TIMEOUT_MS,

@@ -278,3 +278,22 @@ process.exit(42);
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('summarizeToL1: the claude child starts with no tools and no MCP servers (SEC-285)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tl-l1-args-'));
+  try {
+    const out = join(dir, 'argv.json');
+    makeBin(dir, 'claude', `import { writeFileSync } from 'node:fs';
+for await (const _chunk of process.stdin) {}
+writeFileSync(${JSON.stringify(out)}, JSON.stringify(process.argv.slice(2)));
+process.stdout.write('ok summary\\n');
+`);
+    const result = summarizeToL1('long enough turn text', { hostMode: 'claude-primary', projectPath: '/repo', env: envWithPrependedPath(dir) });
+    assert.equal(result.source, 'haiku');
+    const argv = JSON.parse(readFileSync(out, 'utf8'));
+    const tools = argv.indexOf('--tools');
+    assert.ok(tools >= 0 && argv[tools + 1] === '', 'an empty --tools list means no built-in tools');
+    assert.equal(argv[tools + 2], '--strict-mcp-config', 'a flag follows the variadic --tools so the prompt is not read as a tool');
+    assert.equal(argv.at(-1).length > 0, true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
