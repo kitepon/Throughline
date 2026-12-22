@@ -213,7 +213,7 @@ flowchart TD
 | `scripts/product-ci-plan.mjs:classifyPaths/selectTestFiles/relativeDependencies/createPlan/verifyResults` | 固定base/HEAD/ancestorを照合、変更pathから環境と逆依存のtestを選ぶ。依存不明/対象test無し/混在変更は広い検査へ | Markdownのみをdocs扱いしJSON/SVGを自動除外しない |
 | `scripts/run-product-ci-tests.mjs` | 計画のall又はselectedを検証し、test-envでNode testを起動する | 無効scope/空selectedを拒否 |
 | `.github/workflows/test.yml`と`product-full-ci.yml` | 固定SHAの外部action、比較base、3環境matrix/依存/文書又は選択試験、最後に計画と結果を照合 | 3環境はlinux-workstation/macos-native/windows-native |
-| `.github/workflows/publish.yml`と`scripts/verify-release-commit.mjs:verifyReleaseCommit` | tag版一致→依存→npm publish。prepublishでdefault branch祖先/clean payloadと試験を確認し、公開HEADのcommit messageにGitHubのpush起動を止める固定指示（skip-checks:trueを含む）があれば拒否する。packageのbin/files/scriptsが公開入口 | GitHub/Host設定を変更しない。公開前に検出し、不要なtag/配布物の再生成を防ぐ。過去tagは書換えない |
+| `.github/workflows/publish.yml`と`scripts/verify-release-commit.mjs:verifyReleaseCommit` | tag版一致→依存→全試験(OIDCの無いtest job)→publish job(依存なし、`npm publish --ignore-scripts`)。test jobでdefault branch祖先/clean payloadと試験を確認し、公開HEADのcommit messageにGitHubのpush起動を止める固定指示（skip-checks:trueを含む）があれば拒否する。packageのbin/files/scriptsが公開入口 | GitHub/Host設定を変更しない。公開前に検出し、不要なtag/配布物の再生成を防ぐ。過去tagは書換えない |
 | `codex/skills/throughline/agents/openai.yaml`と`.gitignore` | 配布skillの表示/implicit invocation、端末settings/task/secret marker等の追跡除外 | ignoreは秘密/状態の不存在を証明しない |
 
 installが配布する製品artifactは[Codex SKILL](../../codex/skills/throughline/SKILL.md)・[metadata](../../codex/skills/throughline/agents/openai.yaml)・[tl](../../.claude/commands/tl.md)・[sc-detail](../../.claude/commands/sc-detail.md)。Claudeのpushは9500字のturn原子L2と取得案内で、L1/Thinkingはpushしない。手動新thread rendererは既定8本文行/各1600字で、自動継続の20turn全文とは別契約。Thinkingはdetail queryに含まれるが既知kindの表示枝は無い。

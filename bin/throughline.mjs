@@ -63,6 +63,12 @@ if (cmd !== undefined && !cmd.startsWith('-') && cmd !== 'help' && rest.some(a =
   process.exit(1);
 }
 
+// The L1 summarizer children set these; every hook of an install ends at once inside them (SEC-285).
+if ((process.env.THROUGHLINE_IN_HAIKU_SUBPROCESS === '1' || process.env.THROUGHLINE_IN_CODEX_SUMMARIZER === '1') &&
+    ['process-turn', 'session-start', 'prompt-submit', 'pre-compact', 'pre-tool-use', 'claude-forward-wait', 'codex-hook', 'antigravity-hook'].includes(cmd)) {
+  process.exit(0);
+}
+
 // hook入口では、送信を明示して有効にした端末だけ、未受領のruntime errorを裏で送るprocessを起こす。
 // 既定（送信設定なし）では小さなファイル1つを見るだけで、通信もprocess起動もしない。
 if (['process-turn', 'session-start', 'prompt-submit', 'pre-compact', 'codex-hook', 'antigravity-hook'].includes(cmd)) {

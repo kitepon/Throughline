@@ -41,10 +41,10 @@
  *   2. それでも失敗したら L2 全文を L1 に入れる（情報欠損ゼロ）
  */
 
-import { mkdirSync } from 'fs';
 import { join } from 'path';
 import { spawnPortableSync } from './os/portable-spawn-sync.mjs';
 import { dataRoot } from './storage-roots.mjs';
+import { ensurePrivateDir } from './private-fs.mjs';
 
 const MODEL = 'claude-haiku-4-5-20251001';
 // Codex CLI 要約の既定。gpt-5.6-luna@low@1/5 は 2026-07-17 の実測評価で選定
@@ -64,7 +64,7 @@ const HAIKU_WORKDIR = join(dataRoot(), 'haiku-workdir');
 
 function ensureWorkdir() {
   try {
-    mkdirSync(HAIKU_WORKDIR, { recursive: true });
+    ensurePrivateDir(HAIKU_WORKDIR);
   } catch {
     // ignore
   }
@@ -134,7 +134,8 @@ function summarizeWithHaiku(l2Text, prompt, env) {
   let reason = 'spawn_error'; // bounded token, never prompt or L2 text
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     try {
-      const result = spawnPortableSync('claude', ['-p', '--model', MODEL, prompt], {
+      // no tools and no MCP servers: the text comes from outside and is only summarized (SEC-285); --tools is variadic, so a flag follows it
+      const result = spawnPortableSync('claude', ['-p', '--model', MODEL, '--tools', '', '--strict-mcp-config', prompt], {
         input: l2Text,
         encoding: 'utf8',
         timeout: TIMEOUT_MS,

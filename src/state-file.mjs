@@ -11,12 +11,13 @@
  *   - projectPath は path.resolve → / → 末尾 / 除去 → Windows lowercase で正規化
  */
 
-import { readFileSync, writeFileSync, mkdirSync, readdirSync, statSync, unlinkSync, existsSync, renameSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, readdirSync, statSync, unlinkSync, existsSync, renameSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { CLAUDE_HOST, KNOWN_STATE_HOSTS } from './hosts/identity.mjs';
 import { foldPathCaseForPlatform } from './os/paths.mjs';
 import { dataRoot } from './storage-roots.mjs';
+import { ensurePrivateDir } from './private-fs.mjs';
 
 const STATE_DIR = join(dataRoot(), 'state');
 
@@ -67,7 +68,7 @@ export function writeSessionState({
   if (host && normalizedHost === 'unknown') {
     throw new Error(`writeSessionState: unsupported host ${host}`);
   }
-  if (!existsSync(STATE_DIR)) mkdirSync(STATE_DIR, { recursive: true });
+  ensurePrivateDir(STATE_DIR);
   const file = join(STATE_DIR, stateFilename(sessionId));
   const payload = {
     sessionId,
@@ -80,7 +81,7 @@ export function writeSessionState({
   };
   if (usage) payload.usage = usage;
   const temporary = `${file}.${randomUUID()}.tmp`;
-  try { writeFileSync(temporary, JSON.stringify(payload)); renameSync(temporary, file); }
+  try { writeFileSync(temporary, JSON.stringify(payload), { mode: 0o600 }); renameSync(temporary, file); }
   finally { rmSync(temporary, { force: true }); }
   const marker = join(STATE_DIR, '.last-cleanup');
   try {

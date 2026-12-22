@@ -39,7 +39,7 @@ import {
   defaultRuntimeErrorReportStatePath,
   readRuntimeErrorReportConfig,
 } from './runtime-error-report-trigger.mjs';
-import { isWindows } from './os/windows-acl.mjs';
+import { isWindows, verifyWindowsAcl } from './os/windows-acl.mjs';
 
 const require = createRequire(import.meta.url);
 const PACKAGE_VERSION = require('../package.json').version;
@@ -342,7 +342,9 @@ function readReportCredential(path, env) {
   if (typeof path !== 'string' || !isAbsolute(path)) throw new Error('credential file unavailable');
   const info = lstatSync(path);
   if (!info.isFile() || info.isSymbolicLink()) throw new Error('credential file unsafe');
-  if (!isWindows(env)) {
+  if (isWindows(env)) {
+    try { verifyWindowsAcl(path, false); } catch { throw new Error('credential file permissions unsafe'); }
+  } else {
     // 受け口の持ち主が本人所有・group/otherに権限なしで置く。それ以外の形は読まない。
     if ((info.mode & 0o077) !== 0) throw new Error('credential file permissions unsafe');
     if (typeof process.getuid === 'function' && info.uid !== process.getuid()) throw new Error('credential file owner unsafe');

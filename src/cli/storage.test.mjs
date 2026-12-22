@@ -53,6 +53,7 @@ test('export copies a default layout into a THROUGHLINE_HOME layout that locate 
   mkdirSync(join(data, 'haiku-workdir'));
   writeFileSync(join(data, 'haiku-workdir', 'x'), 'derived');
   writeFileSync(join(data, 'logs', 'backfill.log'), 'line\n');
+  if (posix) { chmodSync(join(data, 'logs', 'backfill.log'), 0o644); chmodSync(join(data, 'logs'), 0o755); }
   writeFileSync(join(data, 'logs', '.log-retention.sqlite'), '');
   writeFileSync(join(data, '.state.123.tmp'), 'partial');
   const db = new DatabaseSync(join(data, 'throughline.db'));
@@ -76,7 +77,12 @@ test('export copies a default layout into a THROUGHLINE_HOME layout that locate 
   copy.close();
   assert.equal(readFileSync(join(to, 'logs', 'backfill.log'), 'utf8'), 'line\n');
   assert.equal(readFileSync(join(to, 'app-state', 'completed-turn-receipts', 'a.json'), 'utf8'), '{"ok":true}');
-  if (posix) assert.equal(statSync(join(to, 'app-state', 'completed-turn-receipts', 'a.json')).mode & 0o777, 0o600);
+  if (posix) {
+    assert.equal(statSync(join(to, 'app-state', 'completed-turn-receipts', 'a.json')).mode & 0o777, 0o600);
+    // SEC-284: an export is private whatever the source modes were
+    assert.equal(statSync(join(to, 'logs', 'backfill.log')).mode & 0o777, 0o600);
+    assert.equal(statSync(join(to, 'logs')).mode & 0o777, 0o700);
+  }
   for (const absent of ['haiku-workdir', 'throughline.db-wal', '.state.123.tmp', 'logs/.log-retention.sqlite',
     'app-state/completed-turn-receipts/a.json.lock.sqlite']) {
     assert.equal(existsSync(join(to, absent)), false, absent);

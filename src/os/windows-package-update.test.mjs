@@ -169,9 +169,9 @@ test('taking over a dead updater rolls back a journal left in promoting (SEC-283
   const f = fixture();
   try {
     const lock = join(f.work, '.throughline-update-lock'); mkdirSync(lock);
-    writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: 2 ** 22 + 12345 }));
     // the dead updater replaced bin/throughline.mjs and added new.js, then stopped
     const id = '11111111-2222-3333-4444-555555555555', journal = join(f.journal, id);
+    writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: 2 ** 22 + 12345, journal }));
     f.write(journal, 'before/bin/throughline.mjs', '1.2.3');
     writeFileSync(join(journal, 'journal.json'), JSON.stringify({ schema: 'throughline.package_update_journal.v1', target: f.target,
       phase: 'promoting', entries: [{ rel: 'bin/throughline.mjs', existed: true, incoming: true }, { rel: 'new.js', existed: false, incoming: true }] }));
@@ -180,5 +180,56 @@ test('taking over a dead updater rolls back a journal left in promoting (SEC-283
       stderr: { write() {} }, npm: () => ({ status: 1 }) }), /staged_package_install_failed/);
     assert.equal(readFileSync(join(f.target, 'bin/throughline.mjs'), 'utf8'), '1.2.3');
     assert.equal(existsSync(join(f.target, 'new.js')), false);
+  } finally { rmSync(f.work, { recursive: true, force: true }); }
+});
+
+test('a takeover rolls back only the journal the dead owner named; other promoting journals stay inert (SEC-287)', () => {
+  const dead = 2 ** 22 + 12345, mine = '11111111-2222-3333-4444-555555555555', older = '99999999-8888-7777-6666-555555555555';
+  const setup = (f, owner) => {
+    const lock = join(f.work, '.throughline-update-lock'); mkdirSync(lock);
+    for (const [id, text] of [[mine, 'mine'], [older, 'older']]) {
+      const journal = join(f.journal, id);
+      f.write(journal, 'before/bin/throughline.mjs', text);
+      writeFileSync(join(journal, 'journal.json'), JSON.stringify({ schema: 'throughline.package_update_journal.v1', target: f.target,
+        phase: 'promoting', entries: [{ rel: 'bin/throughline.mjs', existed: true, incoming: true }] }));
+    }
+    f.write(f.target, 'bin/throughline.mjs', 'installed');
+    writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: dead, ...owner(join(f.journal, mine)) }));
+    return lock;
+  };
+  const run = (f) => updateWindowsPackage({ target: f.target, version: '1.2.4', recoveryRoot: f.journal,
+    stderr: { write() {} }, npm: () => ({ status: 1 }) });
+  for (const [name, owner, expected, mineSurvives] of [
+    ['named journal is put back, the older one is not applied', (journal) => ({ journal }), 'mine', false],
+    ['no journal named (crashed before promoting): nothing is applied', () => ({}), 'installed', true],
+    ['a journal outside the recovery root is ignored', () => ({ journal: join(tmpdir(), mine) }), 'installed', true],
+    ['a non-uuid name is ignored', (journal) => ({ journal: join(journal, '..', 'not-a-journal') }), 'installed', true]]) {
+    const f = fixture();
+    try {
+      setup(f, owner);
+      assert.throws(() => run(f), /staged_package_install_failed/, name);
+      assert.equal(readFileSync(join(f.target, 'bin/throughline.mjs'), 'utf8'), expected, name);
+      assert.equal(JSON.parse(readFileSync(join(f.journal, older, 'journal.json'))).phase, 'promoting', name + ': older stays inert');
+      // a rolled-back journal is reclaimed in the same run; an unnamed one is not
+      assert.equal(existsSync(join(f.journal, mine)), mineSurvives, name);
+    } finally { rmSync(f.work, { recursive: true, force: true }); }
+  }
+});
+
+test('a failed rollback of the displaced journal keeps the lock naming it, so the next update finishes it (SEC-287)', () => {
+  const f = fixture();
+  try {
+    const lock = join(f.work, '.throughline-update-lock'); mkdirSync(lock);
+    const id = '11111111-2222-3333-4444-555555555555', journal = join(f.journal, id);
+    // the saved copy is missing, so restoring throws
+    mkdirSync(journal, { recursive: true });
+    writeFileSync(join(journal, 'journal.json'), JSON.stringify({ schema: 'throughline.package_update_journal.v1', target: f.target,
+      phase: 'promoting', entries: [{ rel: 'bin/throughline.mjs', existed: true, incoming: true }] }));
+    writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: 2 ** 22 + 12345, journal }));
+    assert.throws(() => updateWindowsPackage({ target: f.target, version: '1.2.4', recoveryRoot: f.journal,
+      stderr: { write() {} }, npm: () => ({ status: 1 }) }), /ENOENT/);
+    const owner = JSON.parse(readFileSync(join(lock, 'owner.json'), 'utf8'));
+    assert.equal(owner.journal, journal, 'the lock still names the unfinished journal');
+    assert.equal(JSON.parse(readFileSync(join(journal, 'journal.json'))).phase, 'promoting');
   } finally { rmSync(f.work, { recursive: true, force: true }); }
 });
