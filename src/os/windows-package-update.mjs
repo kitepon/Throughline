@@ -1,6 +1,6 @@
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
   readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve, isAbsolute, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve, isAbsolute, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -123,49 +123,68 @@ function lockIsStale(lock) {
   return valid ? !alive(owner.pid) : age > LOCK_WITHOUT_OWNER_MS;
 }
 
-/** The previous updater died inside promoteWindowsPackage: put every saved file back (idempotent) and close the journal. */
-function recoverInterruptedJournals(recoveryRoot, target) {
-  if (!existsSync(recoveryRoot) || !lstatSync(recoveryRoot).isDirectory()) return;
-  for (const entry of readdirSync(recoveryRoot, { withFileTypes: true })) {
-    if (!entry.isDirectory() || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(entry.name)) continue;
-    const journal = join(recoveryRoot, entry.name), path = join(journal, 'journal.json');
-    let state;
-    try { state = JSON.parse(readFileSync(path, 'utf8')); } catch { continue; }
-    if (state.schema !== 'throughline.package_update_journal.v1' || state.target !== target || state.phase !== 'promoting' ||
-        !Array.isArray(state.entries)) continue;
-    for (const item of [...state.entries].reverse()) {
-      if (item.existed) atomicWrite(join(target, item.rel), readFileSync(join(journal, 'before', item.rel)));
-      else rmSync(join(target, item.rel), { force: true });
-    }
-    state.phase = 'rolled_back';
-    atomicWrite(path, `${JSON.stringify(state)}\n`);
+const JOURNAL_NAME = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const samePath = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+
+/**
+ * The displaced updater died inside promoteWindowsPackage (SEC-287): put back the files of the journal ITS owner.json named and
+ * close that journal (idempotent). Any other 'promoting' journal is left inert; it is never applied to the install.
+ */
+function recoverDeadJournal(recoveryRoot, target, named) {
+  if (typeof named !== 'string' || !JOURNAL_NAME.test(basename(named)) ||
+      !samePath(dirname(resolve(named)), resolve(recoveryRoot))) return;
+  const journal = join(recoveryRoot, basename(named)), path = join(journal, 'journal.json');
+  let state;
+  try {
+    if (lstatSync(recoveryRoot).isSymbolicLink() || !lstatSync(journal).isDirectory() || !lstatSync(path).isFile()) return;
+    state = JSON.parse(readFileSync(path, 'utf8'));
+  } catch (error) { if (error.code === 'ENOENT' || error instanceof SyntaxError) return; throw error; }
+  if (state.schema !== 'throughline.package_update_journal.v1' || state.target !== target || state.phase !== 'promoting' ||
+      !Array.isArray(state.entries)) return;
+  for (const item of state.entries) {
+    const rel = relative(target, resolve(target, String(item.rel)));
+    if (!rel || rel.startsWith('..') || isAbsolute(rel)) throw new Error('update_journal_entry_outside_target');
   }
+  for (const item of [...state.entries].reverse()) {
+    if (item.existed) atomicWrite(join(target, item.rel), readFileSync(join(journal, 'before', item.rel)));
+    else rmSync(join(target, item.rel), { force: true });
+  }
+  state.phase = 'rolled_back';
+  atomicWrite(path, `${JSON.stringify(state)}\n`);
 }
 
+/** Returns {tookOver, deadJournal, gone}: the displaced lock folder stays until the caller has recorded deadJournal. */
 function takeLock(lock) {
-  try { mkdirSync(lock); return false; }
+  try { mkdirSync(lock); return { tookOver: false }; }
   catch (error) { if (error.code !== 'EEXIST' || !lockIsStale(lock)) throw error; }
-  // rename is atomic: of two updaters that find the same stale lock only one moves it
+  // rename is atomic: of two updaters that find the same stale lock only one moves it, and it reads exactly that owner.json
   const gone = `${lock}.stale-${process.pid}-${randomUUID()}`;
   renameSync(lock, gone);
-  rmSync(gone, { recursive: true, force: true });
   mkdirSync(lock);
-  return true;
+  return { tookOver: true, deadJournal: readOwner(gone)?.journal, gone };
 }
 
 /** npm still resolves, downloads, verifies and installs dependencies, in a private prefix. */
 export function updateWindowsPackage({ target, version, beforeVersion, npm, recoveryRoot, stderr }) {
   const lock = join(dirname(target), '.throughline-update-lock');
   // A live owner is an explicit failure; a lock whose owner is gone is taken over (SEC-283).
-  const tookOver = takeLock(lock);
+  const { tookOver, deadJournal, gone } = takeLock(lock);
   const journal = join(recoveryRoot, randomUUID());
   const token = randomUUID(); // release only a lock that is still ours
-  writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, token, startedAt: Date.now(), target, journal }));
+  // until the displaced journal is rolled back, owner.json keeps naming it, so a crash or failure here leaves it findable
+  const writeOwner = (named) => atomicWrite(join(lock, 'owner.json'),
+    JSON.stringify({ pid: process.pid, token, startedAt: Date.now(), target, journal: named }));
+  writeOwner(typeof deadJournal === 'string' ? deadJournal : journal);
+  if (gone) rmSync(gone, { recursive: true, force: true });
   let scratch;
   let rollbackFailed = false;
+  let keepLock = false;
   try {
     // a torn promotion is put back first, so it cannot look like a version change
-    if (tookOver) recoverInterruptedJournals(recoveryRoot, target);
+    if (tookOver) {
+      try { recoverDeadJournal(recoveryRoot, target, deadJournal); } catch (error) { keepLock = true; throw error; }
+      writeOwner(journal);
+    }
     if (beforeVersion && JSON.parse(readFileSync(join(target, 'package.json'))).version !== beforeVersion) {
       throw new Error('installed_version_changed');
     }
@@ -195,7 +214,7 @@ export function updateWindowsPackage({ target, version, beforeVersion, npm, reco
       if (scratch) rmSync(scratch, { recursive: true, force: true });
       if (!rollbackFailed) rmSync(journal, { recursive: true, force: true });
     } finally {
-      if (!rollbackFailed && readOwner(lock)?.token === token) rmSync(lock, { recursive: true });
+      if (!rollbackFailed && !keepLock && readOwner(lock)?.token === token) rmSync(lock, { recursive: true });
     }
   }
 }
