@@ -7,6 +7,7 @@ import { chmodSync, existsSync, readFileSync, symlinkSync, writeFileSync } from 
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { testTempDir } from './test-temp-dir.mjs';
+import { applyAndVerifyWindowsAcl } from './os/windows-acl.mjs';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -51,10 +52,16 @@ function createEnvironment(prefix = 'throughline-report-') {
   return { root, env };
 }
 
+// On Windows the report reads a credential file only after the owner-only ACL check passes (SEC-284).
+function makePrivate(path) {
+  if (process.platform === 'win32') applyAndVerifyWindowsAcl(path, false);
+  return path;
+}
+
 function writeCredential(root, url, overrides = {}) {
   const path = join(root, 'credential.json');
   writeFileSync(path, JSON.stringify({ url, key_id: KEY_ID, secret: SECRET, ...overrides }), { mode: 0o600 });
-  return path;
+  return makePrivate(path);
 }
 
 // 受け口の契約どおりに署名を確かめ、応答へ署名を付ける最小の受信側。
@@ -469,6 +476,20 @@ test('runtime error report: with nothing pending, the installed version is repor
   }
 });
 
+test('runtime error report: on Windows a credential file without the owner-only ACL is never used (SEC-284)', { skip: process.platform !== 'win32' }, async () => {
+  const { root, env } = createEnvironment();
+  let calls = 0;
+  const fetch = async () => { calls += 1; throw new Error('must not be called'); };
+  setRuntimeErrorCollectionEnabled(true, { env });
+  observeRuntimeError({ code: 'HOOK_CODEX_FAILED' }, { env });
+  const credentialFile = join(root, 'inherited-acl.json'); // created with the folder's inherited ACL, never narrowed
+  writeFileSync(credentialFile, JSON.stringify({ url: 'http://127.0.0.1:9/unused', key_id: KEY_ID, secret: SECRET }));
+  setRuntimeErrorReportingEnabled(true, { env, credentialFile });
+  const result = await reportRuntimeErrors({ env, fetch, now: NOW });
+  assert.equal(result.status, 'credential_unavailable');
+  assert.equal(calls, 0);
+});
+
 test('runtime error report: an unsafe or malformed credential file is never used', { skip: process.platform === 'win32' }, async () => {
   const { root, env } = createEnvironment();
   let calls = 0;
@@ -656,7 +677,7 @@ console.log(sign('sha256', readFileSync(0), { key, dsaEncoding: 'ieee-p1363' }).
       response_public_key: response.publicKey.export({ type: 'spki', format: 'der' }).toString('base64'),
       ...overrides,
     }), { mode: 0o600 });
-    return path;
+    return makePrivate(path);
   };
   const receive = ({ replySig = true, tamper = false } = {}) => {
     const seen = [];
