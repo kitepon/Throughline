@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { existsSync, mkdirSync } from 'fs';
 import { dirname, join } from 'path';
 import { dataRoot } from './storage-roots.mjs';
+import { ensurePrivateDir, ensurePrivateFile } from './private-fs.mjs';
 
 const DB_DIR = dataRoot();
 export const DB_PATH = join(DB_DIR, 'throughline.db');
@@ -494,10 +495,12 @@ export function getDb() {
 
 /** Open a caller-owned product DB; remote intake never opens the local singleton. */
 export function openDb(path = DB_PATH) {
-  mkdirSync(dirname(path), { recursive: true });
+  // only the Throughline data folder is narrowed; a caller-owned path keeps its folder as it is
+  if (path === DB_PATH) ensurePrivateDir(DB_DIR); else mkdirSync(dirname(path), { recursive: true });
 
   const db = new DatabaseSync(path);
   try {
+    ensurePrivateFile(path);
     db.exec(`PRAGMA busy_timeout = ${DB_BUSY_TIMEOUT_MS}`);
     settleFirstRead(db);
     ensureWalJournalMode(db);

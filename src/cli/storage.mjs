@@ -107,8 +107,8 @@ function copyFile(source, target, mode, counts) {
 function copyTree(source, target, { privateWindows, sharedConfigTarget, top, privateTopDirs = null }, counts) {
   const info = exists(source);
   if (!info || !info.isDirectory()) return;
-  mkdirSync(target, { recursive: true, mode: info.mode & 0o777 });
-  chmodSync(target, info.mode & 0o777);
+  mkdirSync(target, { recursive: true, mode: 0o700 });
+  chmodSync(target, 0o700); // an export is private whatever the source modes were (SEC-284)
   if (privateWindows) applyAndVerifyWindowsAcl(target, true);
   for (const entry of readdirSync(source, { withFileTypes: true })) {
     const from = join(source, entry.name);
@@ -121,8 +121,7 @@ function copyTree(source, target, { privateWindows, sharedConfigTarget, top, pri
       const destination = top && sharedConfigTarget && CONFIG_NAMES.has(entry.name)
         ? join(sharedConfigTarget, entry.name)
         : join(target, entry.name);
-      const mode = (exists(from)?.mode ?? 0o600) & 0o777;
-      copyFile(from, destination, mode, counts);
+      copyFile(from, destination, 0o600, counts);
       // shortcut: one PowerShell per private file; batch into one script if Windows exports get large.
       if (privateWindows && exists(destination)) applyAndVerifyWindowsAcl(destination, false);
     }
