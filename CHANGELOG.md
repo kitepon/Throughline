@@ -10,6 +10,12 @@ shipped to npm but were not individually tagged on GitHub.
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-24
+
+### Added
+
+- `throughline turn-ingest --json`: hosts without hooks (BellTeam `gemini-web`) can store completed turns, so `handoff-context` carries them to the CLI and back (ADR 0083).
+
 ## [0.25.0] - 2026-12-22
 
 ### Added
@@ -3113,7 +3119,8 @@ two attempts, instrument first instead of patching again.
 
 ---
 
-[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.25.0...HEAD
+[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.26.0...HEAD
+[0.26.0]: https://github.com/kitepon/Throughline/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/kitepon/Throughline/compare/v0.24.3...v0.25.0
 [0.24.3]: https://github.com/kitepon/Throughline/compare/v0.24.2...v0.24.3
 [0.24.2]: https://github.com/kitepon/Throughline/compare/v0.24.1...v0.24.2

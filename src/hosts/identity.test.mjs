@@ -24,7 +24,7 @@ test('session prefixes are the canonical wire values', () => {
   assert.equal(GROK_SESSION_PREFIX, 'grok:');
   assert.equal(CURSOR_SESSION_PREFIX, 'cursor:');
   assert.equal(ANTIGRAVITY_SESSION_PREFIX, 'antigravity:');
-  assert.deepEqual([...NON_CLAUDE_SESSION_PREFIXES], ['codex:', 'grok:', 'cursor:', 'antigravity:']);
+  assert.deepEqual([...NON_CLAUDE_SESSION_PREFIXES], ['codex:', 'grok:', 'cursor:', 'antigravity:', 'gemini-web:']);
 });
 
 test('hostOfSessionId maps prefixes to hosts and defaults to claude', () => {
@@ -32,6 +32,7 @@ test('hostOfSessionId maps prefixes to hosts and defaults to claude', () => {
   assert.equal(hostOfSessionId('grok:0199aa'), 'grok');
   assert.equal(hostOfSessionId('cursor:0199aa'), 'cursor');
   assert.equal(hostOfSessionId('antigravity:0199aa'), 'antigravity');
+  assert.equal(hostOfSessionId('gemini-web:chat-1'), 'gemini-web');
   assert.equal(hostOfSessionId('0199aa-claude'), 'claude');
   assert.equal(hostOfSessionId(undefined), 'claude');
 });

@@ -2,7 +2,7 @@
 
 [全体索引](README.md)から本詳細を経て実file/関数へ辿る。対応hostはClaude Code、Codex、Grok、Cursor、Antigravity CLIの5つである。
 
-Remote Claude intake は、host別private storeを持つ独立した公開writerである。契約は[remote intake](remote-ingest.md)にある。core DBの初期化は `openDb(path)` を使い、共有の `getDb()` singletonとローカルStop captureの契約は変えない。
+Remote Claude intake は、host別private storeを持つ独立した公開writerである。契約は[remote intake](remote-ingest.md)にある。hookを持たないhostの完了ターンは、core DBへ書く公開writer [`turn-ingest`](turn-ingest.md)が受ける。core DBの初期化は `openDb(path)` を使い、共有の `getDb()` singletonとローカルStop captureの契約は変えない。
 
 Schema v13は `sessions` にfork印を持つ。初回promptの引継ぎとmergeはfork sessionを対象にしない。SessionStart、UserPromptSubmit、Stop、Codex capture、remote intakeは、launcherのmarkerからforkを印付けする。forkはpending handoffを登録せず、batonを書かず、Claude auto handoffを起こさない。詳細は[fork session isolation](fork-session-isolation.md)。
 
