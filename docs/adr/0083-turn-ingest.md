@@ -1,6 +1,6 @@
 # ADR 0083: Completed-turn intake for hosts without hooks
 
-Status: proposed (2026-12-24), awaiting design audit.
+Status: accepted (2026-12-24). Design audit by Eternity: conditional pass, R1-R5 folded.
 
 ## Context
 
@@ -19,7 +19,9 @@ codes are in [turn-ingest](../architecture/turn-ingest.md).
 - The caller owns turn numbering and passes the original prompt without injected memory.
 - Same number and same text is a no-op; different text is refused and the batch rolls back, so a
   numbering fault cannot overwrite stored memory.
-- Recency comes from `completedAt`, not from ingest time.
+- Recency comes from `completedAt` (future values clamped to now), not from ingest time.
+- A refused number is reported so the caller can go on; rewritten history continues under a new `threadId`.
+- No `--fork` in v1: the only consumer does not send forked turns, and an unused write port cannot be accepted.
 - `gemini-web:` joins the non-Claude prefixes so Claude's automatic predecessor never absorbs it.
 
 ## Consequences

@@ -139,6 +139,9 @@ switch (cmd) {
     process.exitCode = await (await import('../src/cli/remote-context.mjs')).run(cmd, rest);
     break;
   }
+  case 'turn-ingest':
+    process.exitCode = await (await import('../src/cli/turn-ingest.mjs')).run(rest);
+    break;
   case 'latest-session': {
     const exitCode = (await import('../src/cli/latest-session.mjs')).run(rest);
     if (exitCode !== 0) process.exitCode = exitCode;
@@ -382,6 +385,9 @@ Usage:
                               Read original completed remote Claude JSONL lines
                               and a byte cursor from stdin; durably ACK the cursor
                               (--fork: read-only fork seat, kept out of handoff)
+  throughline turn-ingest --json
+                              Store completed turns of a host without hooks
+                              (gemini-web) from stdin
   throughline remote-handoff-context --bot <botId> --json
                               Read this remote Bot's recent short-term memory
                               with silent disclosure and the existing context budget

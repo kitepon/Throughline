@@ -5,8 +5,7 @@ Decision: [ADR 0083](../adr/0083-turn-ingest.md).
 
 ## Public contract
 
-`throughline turn-ingest --json` (main) or `throughline turn-ingest --fork --json` (read-only
-fork) reads one JSON object on stdin:
+`throughline turn-ingest --json` reads one JSON object on stdin:
 
 ```ts
 {
@@ -19,18 +18,39 @@ fork) reads one JSON object on stdin:
     user: string,              // the original prompt, without any injected memory block (no echo)
     assistant: string,         // the final reply
     completedAt: string        // ISO 8601 with a time zone
-  }],
-  sessionKind?: 'fork',        // required with --fork, forbidden without it
-  parentSessionId?: string,    // required with --fork, forbidden without it
-  forkId?: string              // optional with --fork, forbidden without it
+  }]
 }
 ```
+
+Acceptance test: ingest two turns, then `handoff-context --project <path> --json --sessions recent`
+returns them, ordered by `updated_at` against a CLI session of the same project.
 
 Success (exit 0, stdout):
 `{"schema":"throughline.turn_ingest.v1","status":"ready","sessionId":"gemini-web:<threadId>","ackedTurnNumber":<highest turnNumber of this batch>}`
 
-Failure (exit 1, stderr): `{"schema":"throughline.turn_ingest.v1","status":"error","code":"E_..."}`.
-The codes are fixed and never carry conversation text or paths.
+Failure (exit 1, stderr): `{"schema":"throughline.turn_ingest.v1","status":"error","code":"E_...","turnNumber":<n>}`
+(`turnNumber` only with `E_TURN_CONFLICT`). The codes are fixed and never carry conversation text or paths.
+
+| Code | Meaning | Caller's next step |
+| --- | --- | --- |
+| `E_TURN_INPUT` | Unknown argument or invalid request; the DB is not opened | Fix the request; resending the same bytes fails again |
+| `E_TURN_CONFLICT` | `turnNumber` is already stored with different text; nothing of the batch is stored | Keep the stored memory: drop that turn and resend the rest, or, if the chat history was rewritten, continue under a new `threadId` |
+| `E_TURN_PROJECT` | `threadId` belongs to another project | Use a new `threadId` for the new project |
+| `E_TURN_STORE` | DB busy, unwritable or another failure; rolled back | Resend the same batch later |
+
+Turns are append-only per `threadId`. A web chat that rewrites a completed turn (edited prompt,
+regenerated reply, a retry that produced a second answer) continues under a new `threadId`, for example
+`<chatId>#2`, and sends only the turns from the change on.
+
+There is no fork input in v1: no consumer sends forked turns. A forked inquiry must simply not be sent.
+Any extra argument such as `--fork` is refused before stdin is stored.
+
+The call is one transaction without a turn-count or size limit of its own; the caller keeps batches
+small enough for its own timeout (one turn after each completion, small chunks for a backfill).
+
+The calls after each completed turn, the resend after `E_TURN_STORE` and the restart-stable numbering
+belong to the consumer and are drawn in its own diagram (BellTeam gemini-web execution), with this port
+as the contracted line.
 
 Reading needs nothing new: `handoff-context --project <path> --json --disclosure silent --sessions recent`
 returns these turns together with the CLI turns of the same project, newest session first.
@@ -41,7 +61,11 @@ returns these turns together with the CLI turns of the same project, newest sess
 | --- | --- | --- |
 | Consumer after a completed turn (or a backfill) | `bin/throughline.mjs` -> `cli/turn-ingest.run` | Parse argv and stdin; map errors to fixed codes |
 | CLI | `turn-ingest.ingestTurns` | Validate the whole request, then one transaction on the shared DB |
-| Automatic readers | existing `cli/handoff-context` | Main sessions of the project, ordered by `sessions.updated_at` |
+| `handoff-context --project` (latest / recent) | existing `cli/handoff-context` | Includes these turns (L2 only), ordered with CLI sessions by `updated_at` |
+| `latest-session`, `handoff-preview` | newest main session of any host | May return a `gemini-web:` session: intended, it is the project's newest work; L2 only |
+| `codex-resume`, `codex-handoff-start`, `codex-summarize`, the Codex smokes | `session_id LIKE 'codex:%'` | Unaffected |
+| `recall`, `detail`, `handoff-context --session` | explicit session or time | Return the L2 pair; there is no L1 or L3 to show |
+| Claude auto handoff, observer feed | Claude host check; completion receipts | Never a source: the host is not Claude and no receipt is written |
 | Claude `/clear` predecessor search | existing `session-start.findLatestClaudePredecessor` | `gemini-web:` is a non-Claude prefix in `hosts/identity`, so it is never merged into a Claude session |
 
 ## Data flow
@@ -59,7 +83,7 @@ flowchart LR
 | --- | --- |
 | `sessions.session_id` | `gemini-web:<threadId>`; a new or rolled-over chat is a new session |
 | `sessions.project_path` | `projectPath` of the first batch; a later different project is refused |
-| `sessions.updated_at` | highest `completedAt` seen, never the ingest time, so a backfill does not jump ahead of newer work |
+| `sessions.updated_at` | highest `completedAt` seen, so a backfill does not jump ahead of newer work; a time in the future is clamped to the ingest time |
 | `bodies` | two rows per turn, `origin_session_id` = the session; `created_at` = `completedAt` (assistant) and 1 ms earlier (user), so the pair keeps its order |
 
 ## State
@@ -68,11 +92,9 @@ flowchart LR
 | --- | --- | --- | --- |
 | absent | valid | stored | ready |
 | stored, same user and assistant text | resend | unchanged (first `completedAt` kept) | ready |
-| stored, different text | any | unchanged, whole batch rolled back | `E_TURN_CONFLICT` |
+| stored, different text | any | unchanged, whole batch rolled back | `E_TURN_CONFLICT` with `turnNumber` |
 | session belongs to another project | any | unchanged | `E_TURN_PROJECT` |
-| main session with rows | `--fork` | unchanged (main memory is never relabelled) | `E_TURN_CONFLICT` |
-| fork session | main or `--fork` | stays fork (the label is never cleared) | ready |
-| any | invalid request, or flag and fork fields disagree | DB not opened | `E_TURN_INPUT` |
+| any | unknown argument or invalid request | DB not opened | `E_TURN_INPUT` |
 | any | DB busy, unwritable or other failure | transaction rolled back | `E_TURN_STORE`; resend the same batch |
 
 A process that dies before commit leaves nothing; a lost answer is recovered by resending, which is
@@ -81,4 +103,4 @@ a no-op. Nothing is retried or queued inside Throughline, and there is no in-mem
 ## Scope
 
 L2 only. No tool I/O (L3), no L1 summary, no observer completion receipt, no baton, no hooks.
-Fork sessions follow [fork session isolation](fork-session-isolation.md).
+These sessions are always main sessions ([fork session isolation](fork-session-isolation.md)).
