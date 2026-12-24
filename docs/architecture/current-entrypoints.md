@@ -102,9 +102,9 @@ flowchart TD
   Empty -->|なし| End[exit0]
   Empty -->|あり| Receipt[publishCapturedClaudeCompletionReceipts]
   Receipt --> Private[project別private receipt store / lock / atomic置換]
-  Private --> L1[20turn窓超なら最古の未要約pair→L1 backend→DB]
-  L1 --> L3[現在turnのL3をDB transaction保存]
-  L3 --> Usage[任意usage snapshot / state更新]
+  Private --> L3[新規・現在・L2だけのturnのL3をDB transaction保存]
+  L3 --> L1[20turn窓超なら最古の未要約pair→host自身のCLI→DB。失敗はraw L2]
+  L1 --> Usage[任意usage snapshot / state更新]
   Usage --> End
   Receipt -->|失敗| Fail
   L1 -->|失敗| Fail
@@ -117,13 +117,14 @@ flowchart TD
 
 | file/関数 | 所有/入力/副作用と返却 | 保持する条件 |
 | --- | --- | --- |
-| [turn-processor](../../src/turn-processor.mjs):run/processStop/waitForClaudeStopTranscriptFlush | marker付きStopで2秒/25ms待ち。前回groupは未捕捉の場合だけ。先頭欠落/未存在skipを分類、他の期限失敗はthrow | 本文保存→receipt→L1→L3の順 |
+| [turn-processor](../../src/turn-processor.mjs):run/processStop/waitForClaudeStopTranscriptFlush | marker付きStopで2秒/25ms待ち。前回groupは未捕捉の場合だけ。先頭欠落/未存在skipを分類、他の期限失敗はthrow | 本文保存→receipt→L3→L1の順 |
 | 同:isLogicalTurnCaptured/countDistinctBodyTurns/pickOldestUnsummarizedTurn | origin+turnの保存/要約判定。L2窓20、mergeを跨ぐoriginを保持 | 同じ本文/同turn番号の別originを同一扱いしない |
 | [turn-backfill](../../src/turn-backfill.mjs):backfillBodies/captureInFlightTurn | 完了pairは最後の断片番号で保存。Grok書換は内容比較と世代番号。in-flightは途中本文/L3を別transactionで保存 | 捕捉済み断片は冪等。in-flight保存を完了receiptへ補完しない |
 | [transcript-reader](../../src/transcript-reader.mjs):readTranscript/getLogicalTurnGroups/readLatestLogicalTurnCompletions | hostメタと注入を除外し、queued/forwarded入力を結合、最後の非junk assistantを代表にする | 完了群・最新/前回群・L3抽出は別返却 |
-| 同:readRawEntries/sliceCurrentTurnEntries/sliceInFlightTurnEntries/extractDetailBlocks | tool/thinking/image/attachmentのkind/source_idを作る。途中JSON行を無視、制御列を正規化 | source_idとoriginを保持。thinkingはL3であり通常pushへ混ぜない |
+| 同:readRawEntries/sliceLogicalTurnEntrySpans/sliceInFlightTurnEntries/extractDetailBlocks | tool/thinking/image/attachment（GrokのtoolとreasoningはADR 0084の形）のkind/source_idを作る。idが無い記録は内容から冪等キーを作る。sidechainは除く | source_idとoriginを保持。thinkingはL3であり通常pushへ混ぜない |
+| [detail-backfill](../../src/detail-backfill.mjs):buildTurnTuples/backfillDetails | 新規・現在のturnと、L3が1行も無いturnを1 transactionで入れる | 何度読み直しても増えない |
 | [receipt](../../src/completed-turn-receipts.mjs):writeCompletedTurnReceipt(s)/readCompletedTurnReceiptSnapshot | project正規化SHA、origin+user/assistant hashで冪等。256件上限・history floor・連続sequence。origin別のpublished-through印（lock DBの`published`表）で、窓から出た既発行pairを再発行しない（ADR 0079）。読取は新規file作成なし | 全入力検証→1projectのlock→temp/ACL→rename。lock60秒、finallyでrollback/close/temp除去。置換後の検証失敗は結果不明の余地を残す |
-| [L1 backend](../../src/haiku-summarizer.mjs):summarizeToL1/resolveL1Ratio | model/effort/ratioを解釈、再帰guard。Claude-primaryとCodex-primaryで失敗契約が異なる | Codex-primary失敗は明示。Claude-primaryは既存のfallback順 |
+| [L1 backend](../../src/haiku-summarizer.mjs):summarizeToL1/resolveL1Backend/resolveL1Ratio | hostごとのCLI・model・effort（[ADR 0084](../adr/0084-harness-parity-l1-l3.md)）、再帰guard | 失敗はraw L2。codexの明示要約と自動継続だけ失敗を明示 |
 | [state](../../src/state-file.mjs):writeSessionState/readAllSessionStates/snapshotStateMtimes | monitor用私有state。読取で壊れたJSON/24h超を削除、15分でstale。snapshotはmtime取得 | 読取にcleanup副作用がある |
 
 ## 取消・停止・不明
@@ -159,7 +160,7 @@ flowchart TD
   State --> Result
   L1 -->|backend失敗| Error[private logを先に保存 / event・stage・session]
   CLI -->|引数・payload・処理例外| Error
-  Error --> Observe[固定aggregate / L1は24h復帰しない場合だけ]
+  Error --> Observe[固定aggregate / L1は24h復帰しない場合だけ（Stopのraw L2も失敗に数える）]
   Observe --> FailExit[元の例外を返す / exit1]
   CLI -->|pre-compact| Auto[自動継続request: 詳細は自動継続図 / continue true又はfalse]
 ```

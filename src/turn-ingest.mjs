@@ -1,9 +1,10 @@
 import { isAbsolute } from 'node:path';
 
-import { openDb } from './db.mjs';
+import { DB_PATH, openDb } from './db.mjs';
+import { needsLazyL1, triggerLazyL1BestEffort } from './l1-worker-trigger.mjs';
 import { sameProjectPath } from './project-path.mjs';
 import { TURN_START_PROMPT } from './turn-start.mjs';
-import { GEMINI_WEB_SESSION_PREFIX } from './hosts/identity.mjs';
+import { GEMINI_WEB_HOST, GEMINI_WEB_SESSION_PREFIX } from './hosts/identity.mjs';
 
 export const TURN_INGEST_SCHEMA = 'throughline.turn_ingest.v1';
 
@@ -32,7 +33,7 @@ function parseRequest(input, now) {
 }
 
 /** Store completed turns of a hook-less host, all or nothing (docs/architecture/turn-ingest.md). */
-export function ingestTurns(input, { dbPath, now = Date.now() } = {}) {
+export function ingestTurns(input, { dbPath, now = Date.now(), trigger = triggerLazyL1BestEffort } = {}) {
   const { projectPath, sessionId, turns } = parseRequest(input, now);
   const db = openDb(dbPath);
   let active = false;
@@ -62,6 +63,10 @@ export function ingestTurns(input, { dbPath, now = Date.now() } = {}) {
       .run(Math.max(...turns.map((turn) => turn.at)), sessionId);
     db.exec('COMMIT');
     active = false;
+    // 要約は待たない。ACK を返してから別の process が進める（ADR 0084）。
+    if (needsLazyL1(db, sessionId)) {
+      trigger({ dbPath: dbPath ?? DB_PATH, sessionId, projectPath, host: GEMINI_WEB_HOST });
+    }
     return { sessionId, ackedTurnNumber: turns.at(-1).number };
   } finally {
     try { if (active) db.exec('ROLLBACK'); }

@@ -246,7 +246,7 @@ flowchart LR
 
 | Layer | Name       | Where it lives        | Content                                                               | Cost per turn |
 | ----- | ---------- | --------------------- | --------------------------------------------------------------------- | ------------- |
-| **L1** | Skeleton  | pulled on demand (`recall --l1`) | one-line summary of the turn (default backend: Codex CLI `gpt-5.6-luna`, fallbacks per ADR 0015) | ~10 tok       |
+| **L1** | Skeleton  | pulled on demand (`recall --l1`) | one-line summary of the turn (the host's own CLI, lowest-tier model; ADR 0084) | ~10 tok       |
 | **L2** | Body      | injected while the budget lasts; rest via `recall --l2` | user text + assistant reply, verbatim                                 | full natural  |
 | **L3** | Detail    | SQLite only           | tool I/O, system messages, images, **extended thinking** (on-demand)  | heavy, retired |
 
@@ -272,15 +272,14 @@ text (push/pull design, ADR 0016):
 L1 summaries are generated lazily: for sessions that stay under 20 turns, no
 external summarizer is invoked. Summaries target a **compression ratio**
 (default 1/5 of the source turn, configurable via `THROUGHLINE_L1_RATIO`;
-invalid values are an explicit error, not a silent default). In the
-Claude-primary path the backend order is: **Codex CLI** (default
-`gpt-5.6-luna` at reasoning effort `low`, chosen by measured evaluation —
-see ADR 0015; override via `THROUGHLINE_L1_MODEL` / `THROUGHLINE_L1_EFFORT`)
-→ **Claude Haiku 4.5** via a subprocess (`claude -p`), reusing your Claude
-Max login → raw L2 stored as L1 if both fail. No API key is required.
-The result records the chosen source and the Codex CLI outcome.
-For Codex-primary capture, the L1 backend is the Codex CLI only; failures are
-explicit and do not fall back to Claude Haiku or raw L2.
+invalid values are an explicit error, not a silent default). Each host is
+summarized by its own CLI at the lowest tier with effort `low`
+([ADR 0084](docs/adr/0084-harness-parity-l1-l3.md)): `claude` `haiku`, `codex`
+`gpt-6-luna`, `grok` `grok-4.7`, `cursor-agent` `composer-2.5`, `agy`
+`gemini-helium-low`. Override with `THROUGHLINE_L1_MODEL_<HOST>` /
+`THROUGHLINE_L1_EFFORT_<HOST>` (or the global pair). If the call fails, the raw
+L2 is stored as L1. No API key is required. The explicit `codex-summarize`
+command reports failures instead.
 
 All three layers (L1/L2/L3) have working write paths as of schema v5.
 `/sc-detail HH:MM:SS` returns user/assistant text (L2) plus a kind-grouped view
@@ -436,8 +435,8 @@ THROUGHLINE_EXPERIMENTAL_CODEX_MODEL_VISIBLE_SMOKE=1 \
 throughline codex-threads --limit 5
 ```
 
-For Claude-primary capture, L2→L1 uses Codex CLI, then Claude Haiku, then raw L2 if both fail.
-Codex-primary capture uses Codex CLI only and reports its failures.
+L2→L1 uses the host's own CLI and keeps the raw L2 if it fails; the explicit
+`codex-summarize` command reports its failures instead.
 
 **Codex current-thread rollback / inject is explicit-only.** The 2026-05-06
 incident initially looked like a rolled-back user prompt could reappear after
@@ -792,7 +791,7 @@ Example output:
 - **Non-blocking Claude Stop hook (v0.3.22+).** The Claude Stop hook is registered with
   `"async": true` so `throughline process-turn` runs in the background and
   does not delay Claude's reply from reaching you. L1 summarization can run
-  Codex CLI and, on failure, Claude Haiku; these subprocesses may take seconds
+  the host's own CLI; this subprocess may take seconds
   to tens of seconds. L1 is pulled when older context is needed.
   `throughline install` replaces each managed Claude hook in place with the current definition (an older synchronous Stop hook becomes async) and removes retired Throughline commands; other tools' hooks are left alone.
 
@@ -1342,9 +1341,8 @@ throughline auditor-context --session claude-session-id --project "$PWD" \
 - **Node.js >= 22.13** (for the stable, flag-free built-in `node:sqlite` module — no native build
   required, no `npm install` of SQLite bindings)
 - **Claude Code** with hooks support (`SessionStart`, `Stop`)
-- **Codex CLI login** (default L1 summarization backend, `gpt-5.6-luna`) or a
-  **Claude Max subscription** (Haiku fallback via `claude -p`) — no API key
-  either way
+- **A signed-in CLI of the host you use** for L1 summaries (without it the raw
+  L2 is kept) — no API key
 - Works on **Windows, macOS, Linux**
 
 SQLite uses Node’s built-in `node:sqlite`, without an external SQLite binding.
@@ -1359,7 +1357,7 @@ optional `node-pty` for the Windows Claude terminal. Versions are defined in
 ```
 ~/.throughline/
 ├── throughline.db          SQLite database (WAL mode)
-├── haiku-workdir/            Isolated cwd for Haiku subprocess (recursion guard)
+├── l1-workdir/               Isolated cwd for L1 summarizer subprocesses
 └── state/
     └── <session_id>.json     Per-session activity state for the monitor
 ```
@@ -1403,19 +1401,15 @@ rule.
 
 ---
 
-## Haiku recursion defense
+## Summarizer recursion defense
 
-The default L1 summarization path spawns
-`claude -p --model claude-haiku-4-5-*` as a subprocess. Without precautions this
-would recursively fire the same Stop hook on the subprocess and infinite-loop.
-Two defenses stack:
+L1 summarization spawns the host's own CLI as a subprocess, which may carry the
+same hooks. Two defenses stack:
 
-1. **Isolated cwd.** The subprocess runs in `~/.throughline/haiku-workdir/`, a
-   directory that contains no `.claude/settings.json`, so project-local hooks
-   are never picked up by the child.
-2. **Env var guard.** The parent sets
-   `THROUGHLINE_IN_HAIKU_SUBPROCESS=1` in the child env. The Stop hook
-   (`turn-processor.mjs`) exits immediately on line 1 if it sees this variable.
+1. **Isolated cwd.** The subprocess runs in `~/.throughline/l1-workdir/`, which
+   has no project-local settings (Codex gets the project through `-C`, read-only).
+2. **Env var guard.** The child gets `THROUGHLINE_IN_L1_SUMMARIZER=1`; every
+   Throughline hook exits at once when it sees it.
 
 See [`src/haiku-summarizer.mjs`](src/haiku-summarizer.mjs) for the implementation.
 

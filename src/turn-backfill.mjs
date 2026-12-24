@@ -105,6 +105,7 @@ function backfillRewritableTranscript(db, { targetSessionId, originSessionId, gr
   let insertedTurns = 0;
   let skippedExisting = 0;
   const turnNumbers = [];
+  const insertedTurnNumbers = [];
 
   db.exec('BEGIN');
   try {
@@ -124,6 +125,7 @@ function backfillRewritableTranscript(db, { targetSessionId, originSessionId, gr
         Math.round(g.representative.content.length / 4), assistantAt, null);
       insertedTurns++;
       turnNumbers.push(turnNumber);
+      insertedTurnNumbers.push(turnNumber);
     }
     db.exec('COMMIT');
   } catch (err) {
@@ -137,6 +139,8 @@ function backfillRewritableTranscript(db, { targetSessionId, originSessionId, gr
     skippedExisting,
     lastTurnNumber: turnNumbers.at(-1),
     turnNumbers,
+    insertedTurnNumbers,
+    turnRefs: turnRefsOf(groups, turnNumbers),
     rewritten,
   };
 }
@@ -155,7 +159,7 @@ function backfillRewritableTranscript(db, { targetSessionId, originSessionId, gr
 export function backfillBodies(db, { targetSessionId, originSessionId, transcriptPath, now }) {
   const groups = getLogicalTurnGroups(transcriptPath);
   if (groups.length === 0) {
-    return { groups: 0, insertedTurns: 0, skippedExisting: 0, lastTurnNumber: null, turnNumbers: [] };
+    return { groups: 0, insertedTurns: 0, skippedExisting: 0, lastTurnNumber: null, turnNumbers: [], insertedTurnNumbers: [], turnRefs: [] };
   }
   if (hostAdapterForSessionId(originSessionId).rewritesTranscript) {
     return backfillRewritableTranscript(db, { targetSessionId, originSessionId, groups, now });
@@ -177,6 +181,7 @@ export function backfillBodies(db, { targetSessionId, originSessionId, transcrip
   let insertedTurns = 0;
   let skippedExisting = 0;
   const turnNumbers = [];
+  const insertedTurnNumbers = [];
 
   db.exec('BEGIN');
   try {
@@ -217,6 +222,7 @@ export function backfillBodies(db, { targetSessionId, originSessionId, transcrip
       );
       insertedTurns++;
       turnNumbers.push(turnNumber);
+      insertedTurnNumbers.push(turnNumber);
     }
     db.exec('COMMIT');
   } catch (err) {
@@ -230,7 +236,16 @@ export function backfillBodies(db, { targetSessionId, originSessionId, transcrip
     skippedExisting,
     lastTurnNumber: turnNumbers.at(-1),
     turnNumbers,
+    insertedTurnNumbers,
+    turnRefs: turnRefsOf(groups, turnNumbers),
   };
+}
+
+/** 群ごとの「transcript 上の user 行」「bodies の turn_number」「完了時刻」。L3 の回収が使う。 */
+function turnRefsOf(groups, turnNumbers) {
+  return groups.map((g, i) => ({
+    userTurnNumber: g.user.turn_number, turnNumber: turnNumbers[i], at: g.representative.timestamp,
+  }));
 }
 
 /**
@@ -270,7 +285,7 @@ export function captureInFlightTurn(db, { targetSessionId, originSessionId, tran
   const userAt = latest.user.timestamp ?? now;
   const assistantAt = fragments.length > 0 ? (fragments.at(-1).timestamp ?? now) : null;
   const assistantText = fragments.map((f) => f.content.trim()).join('\n\n');
-  const detailBlocks = extractDetailBlocks(sliceInFlightTurnEntries(readRawEntries(transcriptPath)));
+  const detailBlocks = extractDetailBlocks(sliceInFlightTurnEntries(readRawEntries(transcriptPath)), { turnNumber });
 
   const insertBody = db.prepare(
     `INSERT OR IGNORE INTO bodies

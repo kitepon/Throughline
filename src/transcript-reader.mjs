@@ -15,6 +15,7 @@
  */
 
 import { readFileSync, existsSync } from 'fs';
+import { createHash } from 'node:crypto';
 import { DETAIL_KIND } from './constants.mjs';
 import { compactClaudePeerMessage, compactClaudeTaskNotification } from './hosts/claude.mjs';
 import { classifyTurnStart } from './turn-start.mjs';
@@ -162,6 +163,36 @@ export function readTranscript(transcriptPath) {
 
 /** Parse original JSONL in memory; file and remote intake share the same rules. */
 export function parseTranscript(raw) {
+  return turnsOfEntries(parseJsonlEntries(raw));
+}
+
+/** JSONL を生エントリ配列にする。parse できない行（末尾の partial write）は飛ばす。 */
+export function parseJsonlEntries(raw) {
+  const entries = [];
+  for (const line of raw.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try { entries.push(JSON.parse(trimmed)); } catch { continue; }
+  }
+  return entries;
+}
+
+/**
+ * user の行（群の始まり）ごとの生エントリの範囲。key は parseTranscript の user 行の turn_number。
+ * 次の user の行の手前までで、sidechain は除く。
+ * @param {Array<object>} rawEntries
+ * @returns {Map<number, object[]>}
+ */
+export function sliceLogicalTurnEntrySpans(rawEntries) {
+  const starts = [];
+  turnsOfEntries(rawEntries, (turn, index) => starts.push([turn.turn_number, index]));
+  return new Map(starts.map(([turnNumber, start], i) => [
+    turnNumber,
+    rawEntries.slice(start, starts[i + 1]?.[1] ?? rawEntries.length).filter((e) => e?.isSidechain !== true),
+  ]));
+}
+
+function turnsOfEntries(entries, onUserTurn = null) {
   const turns = [];
   // turn_number は transcript 内の本文行の通し番号。圧縮の要約行と host が書いた meta の行は返さないが、番号は進める。
   // 番号を詰めると、その行を数えていた頃に保存した bodies の turn_number と食い違う。
@@ -171,16 +202,8 @@ export function parseTranscript(raw) {
   // currentUser の後に assistant の本文が出たか。出た後の user 行は、次のターンの始まり。
   let currentUserAnswered = false;
   let currentUserDelivery = null;
-  for (const line of raw.split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-
-    let entry;
-    try {
-      entry = JSON.parse(trimmed);
-    } catch {
-      continue;
-    }
+  for (let entryIndex = 0; entryIndex < entries.length; entryIndex++) {
+    const entry = entries[entryIndex];
 
     // ターンの途中で届いた入力。本文行ではないので、番号は進めない。
     const midTurnInput = claudeMidTurnInputText(entry);
@@ -244,6 +267,7 @@ export function parseTranscript(raw) {
     };
     turns.push(turn);
     if (role === 'user') {
+      onUserTurn?.(turn, entryIndex);
       currentUser = turn;
       currentUserAnswered = false;
       currentUserDelivery = {
@@ -477,19 +501,7 @@ export function normalizeToolResultContent(content) {
  */
 export function readRawEntries(transcriptPath) {
   if (!transcriptPath || !existsSync(transcriptPath)) return [];
-  const raw = readFileSync(transcriptPath, 'utf8');
-  const entries = [];
-  for (const line of raw.split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    try {
-      entries.push(JSON.parse(trimmed));
-    } catch {
-      // 末尾 partial-write は JSONL 仕様上の許容
-      continue;
-    }
-  }
-  return entries;
+  return parseJsonlEntries(readFileSync(transcriptPath, 'utf8'));
 }
 
 /**
@@ -594,31 +606,67 @@ export function sliceInFlightTurnEntries(entries) {
  * @param {Array<object>} turnEntries sliceCurrentTurnEntries の結果
  * @returns {Array<{kind: string, tool_name: string, source_id: string, input_text: string|null, output_text: string|null}>}
  */
-export function extractDetailBlocks(turnEntries) {
+export function extractDetailBlocks(turnEntries, { turnNumber = null } = {}) {
   const out = [];
+  // 固有の id が無い記録の冪等キー。同じ行を読み直せば同じ値になる（turn の中の同一行は出現順で分ける）。
+  const synthesized = new Map();
+  const fallbackId = (entry, kind, index) => {
+    const base = `tl:${turnNumber ?? '-'}:${kind}:${createHash('sha256').update(JSON.stringify(entry)).digest('hex').slice(0, 24)}:${index}`;
+    const seen = synthesized.get(base) ?? 0;
+    synthesized.set(base, seen + 1);
+    return seen ? `${base}:${seen}` : base;
+  };
+  const push = (entry, index, record) => out.push({
+    ...record, source_id: record.source_id ?? fallbackId(entry, record.kind, index),
+  });
+  const pushImage = (entry, index) => push(entry, index, {
+    kind: DETAIL_KIND.IMAGE, tool_name: 'image',
+    source_id: entry.uuid ? `${entry.uuid}:image:${index}` : null,
+    input_text: null, output_text: '[image]',
+  });
   // tool_use の name を後で tool_result にも添付するためのマップ
   const toolNameById = new Map();
 
   for (const e of turnEntries) {
-    if (entryKind(e) === 'assistant') {
-      const blocks = e.message?.content;
+    if (e?.isSidechain === true) continue;
+    // Grok の chat_history は message 包みを持たず、道具の呼び出し・結果・思考が行の直下にある。
+    if (e.type === 'reasoning') {
+      const text = (Array.isArray(e.summary) ? e.summary : [])
+        .map((part) => (typeof part?.text === 'string' ? part.text : '')).filter(Boolean).join('\n');
+      if (text) push(e, 0, { kind: DETAIL_KIND.THINKING, tool_name: 'thinking',
+        source_id: e.id ? `${e.id}:thinking` : null, input_text: null, output_text: text });
+    } else if (e.type === 'tool_result' && e.message === undefined) {
+      const callId = e.tool_call_id ?? null;
+      push(e, 0, { kind: DETAIL_KIND.TOOL_OUTPUT, tool_name: toolNameById.get(callId) ?? 'unknown',
+        source_id: callId ? `${callId}:result` : null, input_text: null,
+        output_text: normalizeTerminalText(normalizeToolResultContent(e.content)) });
+    } else if (entryKind(e) === 'assistant') {
+      for (const [i, call] of (Array.isArray(e.tool_calls) ? e.tool_calls : []).entries()) {
+        if (typeof call?.id === 'string') toolNameById.set(call.id, call.name ?? 'unknown');
+        push(e, i, { kind: DETAIL_KIND.TOOL_INPUT, tool_name: call?.name ?? 'unknown', source_id: call?.id ?? null,
+          input_text: typeof call?.arguments === 'string' ? call.arguments : JSON.stringify(call?.arguments ?? null),
+          output_text: null });
+      }
+      const blocks = e.message?.content ?? e.content;
       if (!Array.isArray(blocks)) continue;
       for (let i = 0; i < blocks.length; i++) {
         const b = blocks[i];
         if (!b || !b.type) continue;
-        if (b.type === 'tool_use' && typeof b.id === 'string') {
-          toolNameById.set(b.id, b.name ?? 'unknown');
-          out.push({
+        if (b.type === 'tool_use') {
+          // Cursor の tool_use は id を持たない。
+          const id = typeof b.id === 'string' ? b.id : null;
+          if (id) toolNameById.set(id, b.name ?? 'unknown');
+          push(e, i, {
             kind: DETAIL_KIND.TOOL_INPUT,
             tool_name: b.name ?? 'unknown',
-            source_id: b.id,
+            source_id: id,
             input_text: JSON.stringify(b.input ?? null),
             output_text: null,
           });
         } else if (b.type === 'thinking' && typeof b.thinking === 'string') {
           // 固有 id が無いため entry uuid + block index で冪等キーを合成
           const sourceId = e.uuid ? `${e.uuid}:thinking:${i}` : null;
-          out.push({
+          push(e, i, {
             kind: DETAIL_KIND.THINKING,
             tool_name: 'thinking',
             source_id: sourceId,
@@ -626,20 +674,14 @@ export function extractDetailBlocks(turnEntries) {
             output_text: b.thinking,
           });
         } else if (b.type === 'image') {
-          out.push({
-            kind: DETAIL_KIND.IMAGE,
-            tool_name: 'image',
-            source_id: null,
-            input_text: null,
-            output_text: '[image]',
-          });
+          pushImage(e, i);
         }
         // text は扱わない
       }
     } else if (entryKind(e) === 'user') {
-      const blocks = e.message?.content;
+      const blocks = e.message?.content ?? e.content;
       if (!Array.isArray(blocks)) continue;
-      for (const b of blocks) {
+      for (const [i, b] of blocks.entries()) {
         if (!b || !b.type) continue;
         if (b.type === 'tool_result') {
           const toolUseId = b.tool_use_id ?? null;
@@ -647,7 +689,7 @@ export function extractDetailBlocks(turnEntries) {
             ? toolNameById.get(toolUseId)
             : 'unknown';
           const rawOutput = normalizeToolResultContent(b.content);
-          out.push({
+          push(e, i, {
             kind: DETAIL_KIND.TOOL_OUTPUT,
             tool_name: toolName,
             source_id: toolUseId ? `${toolUseId}:result` : null,
@@ -655,13 +697,7 @@ export function extractDetailBlocks(turnEntries) {
             output_text: normalizeTerminalText(rawOutput),
           });
         } else if (b.type === 'image') {
-          out.push({
-            kind: DETAIL_KIND.IMAGE,
-            tool_name: 'image',
-            source_id: null,
-            input_text: null,
-            output_text: '[image]',
-          });
+          pushImage(e, i);
         }
         // text は扱わない
       }
@@ -688,7 +724,7 @@ export function extractDetailBlocks(turnEntries) {
       // 種別名 + hook イベント名で tool_name を一意化
       const toolName = a.hookEvent ? `${a.type}:${a.hookEvent}` : a.type;
 
-      out.push({
+      push(e, 0, {
         kind: DETAIL_KIND.SYSTEM,
         tool_name: toolName,
         source_id: e.uuid ?? null,

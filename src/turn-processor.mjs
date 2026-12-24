@@ -1,23 +1,15 @@
 #!/usr/bin/env node
 /**
- * Stop hook — L1 要約生成 + L2 本文保存 + turn_number 確定
+ * Stop hook — L2 本文保存 + 受領の公開 + L3 回収 + L1 要約
  *
  * stdin: { session_id, transcript_path }
  * 処理:
- *   0. 【再帰ガード】環境変数 THROUGHLINE_IN_HAIKU_SUBPROCESS=1 が立っていたら即 exit
- *      （Haiku 要約用の claude -p subprocess 内で自分自身の Stop hook として起動された場合）
+ *   0. 【再帰ガード】要約の子process内では即 exit（l1-recursion-guard.mjs）
  *   1. resolveMergeTarget で「実書き込み先 (target) / origin」を解決
- *      （input session が別セッションに合流済みなら合流先に書く）
- *   2. transcript 全体を論理ターン群で走査し、未捕捉の完了ターンを bodies へ
- *      一括回収する (turn-backfill.mjs、docs/12 B-1)。回収実績は backfill.log に記録
- *   3. （旧: 最後の 1 ペアのみ保存 — Stop 空振りで永久穴が生じたため全走査化）
- *   4. 【遅延要約】target 配下の bodies ターン数 (distinct origin×turn) が
- *      WINDOW (=20) を超えていたら、最古の未要約ターンを 1 件だけ
- *      Haiku 4.5 で要約 → skeletons (L1) に INSERT。
- *      20 ターン以内で作業が終わるケースでは Haiku コスト 0。
- *      /clear 跨ぎでも同様に、合流後のターン総数が 20 超えた時点から逐次発火。
- *      失敗時は L2 全文をそのまま L1 に入れる（情報欠損ゼロ）
- *   5. turn_number=NULL の details レコードを確定 (L3)
+ *   2. transcript 全体を走査し、未捕捉の完了ターンを bodies へ回収 (turn-backfill.mjs)
+ *   3. 新規・今のターン・L3が無いターンの details を回収 (detail-backfill.mjs、ADR 0084)
+ *   4. 【遅延要約】20 ターンを超えていたら最古の未要約ターンを 1 件だけ、host自身のCLIで
+ *      要約して skeletons (L1) へ。失敗時は L2 全文をそのまま入れる
  *
  * schema v4 以降で動作。judgments テーブルは廃止済み。
  */
@@ -35,10 +27,10 @@ import {
   readRawEntries,
   readTranscript,
   readLatestLogicalTurnCompletions,
-  sliceCurrentTurnEntries,
-  extractDetailBlocks,
 } from './transcript-reader.mjs';
 import { backfillBodies, logBackfill } from './turn-backfill.mjs';
+import { backfillDetails, buildTurnTuples } from './detail-backfill.mjs';
+import { exitInsideL1Summarizer, inL1Summarizer } from './l1-recursion-guard.mjs';
 import { resolveMergeTarget } from './session-merger.mjs';
 import { markForkSessionFromEnv } from './session-kind.mjs';
 import { writeSessionState } from './state-file.mjs';
@@ -204,9 +196,7 @@ export async function run() {
 }
 
 async function processStop() {
-  if (process.env.THROUGHLINE_IN_HAIKU_SUBPROCESS === '1') {
-    process.exit(0);
-  }
+  if (inL1Summarizer()) await exitInsideL1Summarizer();
 
   let raw = '';
   await new Promise((resolve) => {
@@ -344,48 +334,18 @@ async function processStop() {
     projectPath: completionProjectPath,
   });
 
-  runLazyL1Step(db, target, cwd ?? process.cwd());
+  // L3 = 新しく回収したターンと今のターンに加え、L2 だけ残っているターンを transcript 全体から回収する。
+  // source_id の UNIQUE 制約で冪等（INSERT OR IGNORE）。
+  const inserted = new Set(backfill.insertedTurnNumbers);
+  backfillDetails(db, {
+    targetSessionId: target,
+    originSessionId: origin,
+    turnTuples: buildTurnTuples(readRawEntries(transcript_path), backfill.turnRefs,
+      (number) => number === turnNumber || inserted.has(number)),
+    now,
+  });
 
-  // L3 = transcript から tool_use / tool_result / attachment (hook) を抽出して details に INSERT
-  // extractDetailBlocks はこの論理ターンの範囲のみをスキャンする。再実行時は
-  // source_id ベースの UNIQUE 制約で冪等性を確保（INSERT OR IGNORE）。
-  const allEntries = transcript_path ? readRawEntries(transcript_path) : [];
-  const turnEntries = sliceCurrentTurnEntries(allEntries);
-  const detailBlocks = extractDetailBlocks(turnEntries);
-
-  if (detailBlocks.length > 0) {
-    const insertDetail = db.prepare(
-      `INSERT OR IGNORE INTO details
-         (session_id, origin_session_id, turn_number, tool_name, input_text, output_text,
-          token_count, created_at, kind, source_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    );
-    // 数百行の INSERT を 1 トランザクションにまとめて fsync コストを 1 回に抑える
-    db.exec('BEGIN');
-    try {
-      for (const d of detailBlocks) {
-        const tokenCount = Math.round(
-          ((d.input_text?.length ?? 0) + (d.output_text?.length ?? 0)) / 4,
-        );
-        insertDetail.run(
-          target,
-          origin,
-          turnNumber,
-          d.tool_name,
-          d.input_text,
-          d.output_text,
-          tokenCount,
-          now,
-          d.kind,
-          d.source_id,
-        );
-      }
-      db.exec('COMMIT');
-    } catch (err) {
-      db.exec('ROLLBACK');
-      throw err;
-    }
-  }
+  runLazyL1Step(db, target, cwd ?? process.cwd(), { host: hostAdapter.host });
 
   // monitor の fallback 用に、Stop 完了時点で確定している usage を state ファイルにも
   // 保存する。通常表示はライブ transcript を優先し、読めない時だけ snapshot を使う。
@@ -410,6 +370,7 @@ async function processStop() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (inL1Summarizer()) await exitInsideL1Summarizer();
   run().catch((err) => {
     recordRuntimeErrorBestEffort('HOOK_PROCESS_TURN_FAILED');
     logHookFailure('HOOK_PROCESS_TURN_FAILED', err);

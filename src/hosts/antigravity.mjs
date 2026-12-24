@@ -5,7 +5,7 @@ import { writeBaton } from '../baton.mjs';
 import { registerPendingHandoff } from '../pending-handoff.mjs';
 import { resolveMergeTarget } from '../session-merger.mjs';
 import { runLazyL1Step } from '../l1-step.mjs';
-import { extractDetailBlocks } from '../transcript-reader.mjs';
+import { backfillDetails } from '../detail-backfill.mjs';
 import { sameProjectPath } from '../project-path.mjs';
 import { markForkSessionFromEnv } from '../session-kind.mjs';
 import { TURN_START_PROMPT } from '../turn-start.mjs';
@@ -16,22 +16,7 @@ import { ANTIGRAVITY_HOST, ANTIGRAVITY_SESSION_PREFIX, isAntigravitySessionId } 
 const CONVERSATION_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const SUCCESS_REASONS = new Set(['NO_TOOL_CALL', 'model_stop']);
 
-function latestTurn(transcript) {
-  let user;
-  let assistant;
-  let rows = [];
-  for (const line of transcript.split('\n')) {
-    if (!line.trim()) continue;
-    const row = JSON.parse(line);
-    if (row?.type === 'USER_INPUT' && row.source === 'USER_EXPLICIT') {
-      user = row;
-      assistant = undefined;
-      rows = [];
-    } else if (user && row?.type === 'PLANNER_RESPONSE' && row.source === 'MODEL') {
-      assistant = row;
-    }
-    if (user) rows.push(row);
-  }
+function completedTurn({ user, assistant, rows }) {
   if (user?.status !== 'DONE' || assistant?.status !== 'DONE') return null;
   if (!Number.isSafeInteger(user.step_index) || user.step_index < 0 ||
       user.step_index >= Number.MAX_SAFE_INTEGER ||
@@ -45,13 +30,42 @@ function latestTurn(transcript) {
   return { number: user.step_index + 1, prompt, answer: assistant.content, userAt, assistantAt, rows };
 }
 
+/** All completed turns of a transcript, in order. */
+export function parseAntigravityTurns(transcript) {
+  const groups = [];
+  let group;
+  for (const line of transcript.split('\n')) {
+    if (!line.trim()) continue;
+    const row = JSON.parse(line);
+    if (row?.type === 'USER_INPUT' && row.source === 'USER_EXPLICIT') {
+      group = { user: row, assistant: undefined, rows: [] };
+      groups.push(group);
+    } else if (group && row?.type === 'PLANNER_RESPONSE' && row.source === 'MODEL') {
+      group.assistant = row;
+    }
+    group?.rows.push(row);
+  }
+  return groups.map(completedTurn).filter(Boolean);
+}
+
+const imageBlocks = (row) => (Array.isArray(row?.media) ? row.media : [])
+  .filter((item) => typeof item?.mime_type === 'string' && item.mime_type.startsWith('image/'))
+  .map(() => ({ type: 'image' }));
+
 // One MODEL/GENERIC row follows each tool call of a PLANNER_RESPONSE, in call order (ADR 0082).
 // The rows are reshaped to the shared transcript entries so L3 uses one extractor.
 function toolEntries(rows, conversationId) {
   const pending = [];
   return rows.flatMap((row) => {
-    if (row?.source !== 'MODEL') return [];
-    const uuid = `agy:${conversationId}:${row.step_index}`;
+    const uuid = `agy:${conversationId}:${row?.step_index}`;
+    const images = imageBlocks(row);
+    const imageEntry = images.length ? [{ type: 'user', uuid, message: { content: images } }] : [];
+    if (row?.type === 'SYSTEM_MESSAGE') {
+      // Throughline's own handoff injection is already memory; storing it again would duplicate it.
+      if (typeof row.content !== 'string' || row.content.includes('## Throughline:')) return imageEntry;
+      return [{ type: 'attachment', uuid, attachment: { type: 'system_message', content: row.content } }, ...imageEntry];
+    }
+    if (row?.source !== 'MODEL') return imageEntry;
     if (row.type === 'PLANNER_RESPONSE') {
       const calls = (row.tool_calls ?? []).map((call, index) => {
         const id = `${uuid}:${index}`;
@@ -59,32 +73,14 @@ function toolEntries(rows, conversationId) {
         return { type: 'tool_use', id, name: call.name, input: call.args };
       });
       const thinking = row.thinking ? [{ type: 'thinking', thinking: row.thinking }] : [];
-      return [{ type: 'assistant', uuid, message: { content: [...thinking, ...calls] } }];
+      return [{ type: 'assistant', uuid, message: { content: [...thinking, ...calls] } }, ...imageEntry];
     }
-    if (row.type !== 'GENERIC' || pending.length === 0) return [];
-    return [{ type: 'user', message: { content: [
+    if (row.type !== 'GENERIC' || pending.length === 0) return imageEntry;
+    return [{ type: 'user', uuid, message: { content: [
       { type: 'tool_result', tool_use_id: pending.shift(), content: row.content ?? row.error ?? '' },
+      ...images,
     ] } }];
   });
-}
-
-function saveDetails(db, { target, origin, turn, conversationId }) {
-  const insert = db.prepare(`INSERT OR IGNORE INTO details
-      (session_id, origin_session_id, turn_number, tool_name, input_text, output_text,
-       token_count, created_at, kind, source_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-  db.exec('BEGIN');
-  try {
-    for (const d of extractDetailBlocks(toolEntries(turn.rows, conversationId))) {
-      insert.run(target, origin, turn.number, d.tool_name, d.input_text, d.output_text,
-        Math.round(((d.input_text?.length ?? 0) + (d.output_text?.length ?? 0)) / 4),
-        turn.assistantAt, d.kind, d.source_id);
-    }
-    db.exec('COMMIT');
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
 }
 
 function projectOf({ conversationId, workspacePaths, cwd }) {
@@ -151,8 +147,9 @@ export function captureAntigravityStop(payload, { env = process.env } = {}) {
       basename(dirname(systemGenerated)) !== conversationId || !statSync(transcriptPath).isFile()) {
     throw new Error('E_ANTIGRAVITY_TRANSCRIPT');
   }
-  const turn = latestTurn(readFileSync(transcriptPath, 'utf8'));
-  if (!turn) return;
+  const turns = parseAntigravityTurns(readFileSync(transcriptPath, 'utf8'));
+  if (turns.length === 0) return;
+  const latest = turns.at(-1);
 
   const db = openDb();
   let active = false;
@@ -162,30 +159,43 @@ export function captureAntigravityStop(payload, { env = process.env } = {}) {
     const sessionId = `${ANTIGRAVITY_SESSION_PREFIX}${conversationId}`;
     db.prepare(`INSERT INTO sessions (session_id, project_path, created_at, updated_at)
       VALUES (?, ?, ?, ?) ON CONFLICT(session_id) DO NOTHING`)
-      .run(sessionId, project, turn.userAt, turn.assistantAt);
+      .run(sessionId, project, turns[0].userAt, latest.assistantAt);
     // A conversation that was handed off keeps talking into its successor's memory.
     const { target } = resolveMergeTarget(db, sessionId);
     const session = db.prepare('SELECT project_path FROM sessions WHERE session_id = ?').get(target);
     if (!sameProjectPath(session.project_path, project)) throw new Error('E_ANTIGRAVITY_PROJECT');
-    if (markForkSessionFromEnv(db, sessionId, project, env, turn.userAt) === 'main_records_exist') {
+    if (markForkSessionFromEnv(db, sessionId, project, env, latest.userAt) === 'main_records_exist') {
       throw new Error('E_ANTIGRAVITY_FORK');
     }
     const insert = db.prepare(`INSERT INTO bodies
         (session_id, origin_session_id, turn_number, role, text, token_count, created_at, turn_start)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(session_id, origin_session_id, turn_number, role) DO NOTHING`);
-    insert.run(target, sessionId, turn.number, 'user', turn.prompt, Math.round(turn.prompt.length / 4),
-      turn.userAt, TURN_START_PROMPT);
-    insert.run(target, sessionId, turn.number, 'assistant', turn.answer, Math.round(turn.answer.length / 4),
-      turn.assistantAt, null);
+    const inserted = new Set();
+    for (const turn of turns) {
+      const user = insert.run(target, sessionId, turn.number, 'user', turn.prompt, Math.round(turn.prompt.length / 4),
+        turn.userAt, TURN_START_PROMPT);
+      insert.run(target, sessionId, turn.number, 'assistant', turn.answer, Math.round(turn.answer.length / 4),
+        turn.assistantAt, null);
+      if (Number(user.changes) > 0) inserted.add(turn.number);
+    }
     db.prepare('UPDATE sessions SET updated_at = MAX(updated_at, ?) WHERE session_id = ?')
-      .run(turn.assistantAt, target);
+      .run(latest.assistantAt, target);
     db.exec('COMMIT');
     active = false;
-    // L2 is committed; a failure below is recorded and the pair stays.
+    // L2 is committed; a failure below is recorded and the pairs stay.
     try {
-      saveDetails(db, { target, origin: sessionId, turn, conversationId });
-      runLazyL1Step(db, target, project);
+      backfillDetails(db, {
+        targetSessionId: target,
+        originSessionId: sessionId,
+        turnTuples: turns.map((turn) => ({
+          turnNumber: turn.number,
+          entries: toolEntries(turn.rows, conversationId),
+          createdAt: turn.assistantAt,
+          refresh: turn === latest || inserted.has(turn.number),
+        })),
+      });
+      runLazyL1Step(db, target, project, { host: ANTIGRAVITY_HOST });
     } catch (error) {
       recordRuntimeErrorBestEffort('HOOK_ANTIGRAVITY_FAILED');
       logHookFailure('HOOK_ANTIGRAVITY_FAILED', error);

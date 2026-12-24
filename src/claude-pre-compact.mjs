@@ -14,6 +14,7 @@
  */
 
 import { pathToFileURL } from 'node:url';
+import { exitInsideL1Summarizer, inL1Summarizer } from './l1-recursion-guard.mjs';
 import { parseHookPayload } from './hosts/index.mjs';
 import { requestClaudeAutoHandoff } from './claude-auto-handoff.mjs';
 import { getDb } from './db.mjs';
@@ -61,6 +62,7 @@ export async function run() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (inL1Summarizer()) await exitInsideL1Summarizer();
   run().catch((err) => {
     recordRuntimeErrorBestEffort('HOOK_PRE_COMPACT_FAILED');
     logHookFailure('HOOK_PRE_COMPACT_FAILED', err);

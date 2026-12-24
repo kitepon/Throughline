@@ -44,6 +44,31 @@ function windowsSystemCandidates(name, env) {
   return [];
 }
 
+const POSIX_USER_DIRS = {
+  claude: ['.local/bin', '.claude/local'], codex: ['.local/bin'], grok: ['.grok/bin', '.local/bin'],
+  'cursor-agent': ['.local/bin'], agy: ['.local/bin'],
+};
+
+/**
+ * Where the L1 summarizer CLIs install themselves under the user's home. A hook often runs with a shorter PATH
+ * than the user's shell. Only absolute folders under HOME / LOCALAPPDATA / APPDATA, never the working folder.
+ */
+function userInstallCandidates(name, env, platform) {
+  if (!Object.hasOwn(POSIX_USER_DIRS, name)) return [];
+  const win = platform === 'win32';
+  const home = envValue(env, win ? 'USERPROFILE' : 'HOME');
+  const directories = home ? POSIX_USER_DIRS[name].map((dir) => path.join(home, dir)) : [];
+  if (win) {
+    const local = envValue(env, 'LOCALAPPDATA');
+    const roaming = envValue(env, 'APPDATA');
+    if (local && name === 'cursor-agent') directories.push(path.join(local, 'cursor-agent'));
+    if (local && name === 'agy') directories.push(path.join(local, 'agy', 'bin'));
+    if (roaming && (name === 'claude' || name === 'codex')) directories.push(path.join(roaming, 'npm'));
+  }
+  return directories.filter(isExplicitlyAbsolute)
+    .flatMap((directory) => (win ? WINDOWS_SUFFIXES : ['']).map((suffix) => path.join(directory, name + suffix)));
+}
+
 export function resolveProgram(name, { env = process.env, platform = process.platform, exists = isFile } = {}) {
   if (typeof name !== 'string' || name === '') return null;
   // Native path rules: `platform` only selects the Windows suffix and system-location rules (tests emulate it).
@@ -59,10 +84,9 @@ export function resolveProgram(name, { env = process.env, platform = process.pla
       if (exists(candidate, platform)) return candidate;
     }
   }
-  if (platform === 'win32') {
-    for (const candidate of windowsSystemCandidates(name, env)) {
-      if (isExplicitlyAbsolute(candidate) && exists(candidate, platform)) return candidate;
-    }
-  }
-  return null;
+  const fallbacks = [
+    ...(platform === 'win32' ? windowsSystemCandidates(name, env) : []),
+    ...userInstallCandidates(name, env, platform),
+  ];
+  return fallbacks.find((candidate) => isExplicitlyAbsolute(candidate) && exists(candidate, platform)) ?? null;
 }

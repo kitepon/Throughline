@@ -40,6 +40,7 @@ import { ensureMonitorTaskFile } from './vscode-task.mjs';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { exitInsideL1Summarizer, inL1Summarizer } from './l1-recursion-guard.mjs';
 import { recordRuntimeErrorBestEffort } from './runtime-error-store.mjs';
 import { logHookFailure } from './hook-failure-log.mjs';
 import { hostAdapterForSessionId, parseHookPayload } from './hosts/index.mjs';
@@ -373,6 +374,7 @@ async function maybeRunPromptSpike({ payload, sessionId, projectPath }) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (inL1Summarizer()) await exitInsideL1Summarizer();
   run().catch((err) => {
     recordRuntimeErrorBestEffort('HOOK_PROMPT_SUBMIT_FAILED');
     logHookFailure('HOOK_PROMPT_SUBMIT_FAILED', err);

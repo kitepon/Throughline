@@ -9,7 +9,8 @@ export const L2_WINDOW = 20;
 
 export function logL1RawFallback(result, log = logHookFailure) {
   if (result?.source !== 'raw_l2') return false;
-  log('L1_SUMMARIZER_RAW_L2', new Error(`L1 summary kept as raw L2 (codex_cli: ${result.codexCliReason ?? 'not tried'}; haiku: ${result.haikuReason ?? 'failed'})`));
+  const error = new Error(`L1 summary kept as raw L2 (${result.host}: ${result.reason ?? 'failed'})`);
+  log('L1_SUMMARIZER_RAW_L2', Object.assign(error, { reason: result.reason, stderr: result.stderr }));
   return true;
 }
 
@@ -71,7 +72,8 @@ function buildL2ForSummary(userTurn, assistantTurn) {
   return parts.join('\n\n');
 }
 
-export function runLazyL1Step(db, target, projectPath) {
+/** 古い未要約ターンを1件だけ要約する。要約した時は summarizeToL1 の結果を返し、しなかった時は null。 */
+export function runLazyL1Step(db, target, projectPath, { host = 'claude', env = process.env } = {}) {
   // L1 = 遅延要約。target 配下の bodies ターン数 (distinct origin×turn) が
   // WINDOW を超えていたら、最古の未要約ターンを 1 件だけ要約する。
   // 20 ターン以内で終わる作業では Haiku コストゼロ。
@@ -92,7 +94,8 @@ export function runLazyL1Step(db, target, projectPath) {
       );
       const l1 = summarizeToL1(l2ForSummary, {
         projectPath: projectPath,
-        hostMode: 'claude-primary',
+        host,
+        env,
       });
       const { summary } = l1;
       logL1RawFallback(l1);
@@ -108,6 +111,8 @@ export function runLazyL1Step(db, target, projectPath) {
         summary,
         oldest.created_at,
       );
+      return l1;
     }
   }
+  return null;
 }

@@ -36,6 +36,7 @@ import { ensureMonitorTaskFile } from './vscode-task.mjs';
 import { logDecision } from './decision-log.mjs';
 import { existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { exitInsideL1Summarizer, inL1Summarizer } from './l1-recursion-guard.mjs';
 import { recordRuntimeErrorBestEffort } from './runtime-error-store.mjs';
 import { logHookFailure } from './hook-failure-log.mjs';
 import { readEnvSwitch } from './env-switch.mjs';
@@ -202,6 +203,7 @@ export async function run() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (inL1Summarizer()) await exitInsideL1Summarizer();
   run().catch((err) => {
     recordRuntimeErrorBestEffort('HOOK_SESSION_START_FAILED');
     logHookFailure('HOOK_SESSION_START_FAILED', err);

@@ -59,12 +59,37 @@ export function portableInvocation(command, args, options = {}) {
   return [resolved, args, spawnOptions];
 }
 
+// The invocation the two starters run. startClaudeTerminal uses portableInvocation itself and refuses batch shims.
+function startInvocation(command, args, options) {
+  const invocation = portableInvocation(command, args, options);
+  const [file, argv, spawnOptions] = invocation;
+  const platform = options.platform ?? process.platform;
+  if (platform !== 'win32' || !['.cmd', '.bat'].includes(extname(file).toLowerCase())) return invocation;
+  return batchInvocation(file, argv, spawnOptions.env ?? process.env, platform, spawnOptions);
+}
+
+// Node refuses to start a batch file without a shell (EINVAL). It goes through cmd.exe, each value in quotes.
+// Quotes, % and line breaks cannot be carried safely through cmd.exe, so such a call is refused, never rewritten.
+function batchInvocation(file, args, env, platform, spawnOptions) {
+  const values = [file, ...args.map(String)];
+  if (values.some((value) => /["%\r\n]/u.test(value))) {
+    throw Object.assign(new Error(`spawn ${file}: an argument cannot be passed safely to a batch file`),
+      { code: 'E_UNSAFE_BATCH_ARGUMENT', syscall: `spawn ${file}`, path: file });
+  }
+  // a trailing backslash would escape the closing quote for the program behind the batch file
+  const line = values.map((value) => `"${value.replace(/(\\+)$/u, '$1$1')}"`).join(' ');
+  return [resolveCommand('cmd.exe', env, platform), ['/d', '/s', '/c', `"${line}"`],
+    { ...spawnOptions, windowsVerbatimArguments: true }];
+}
+
+const START_FAILURES = new Set(['ENOENT', 'E_UNSAFE_BATCH_ARGUMENT']);
+
 // The "not available" result is the one a failed start already has, so every caller keeps its own handling.
 export function spawnPortableSync(command, args, options = {}) {
   let invocation;
-  try { invocation = portableInvocation(command, args, options); }
+  try { invocation = startInvocation(command, args, options); }
   catch (error) {
-    if (error.code !== 'ENOENT') throw error;
+    if (!START_FAILURES.has(error.code)) throw error;
     return { pid: 0, output: null, stdout: null, stderr: null, status: null, signal: null, error };
   }
   return spawnSync(...invocation);
@@ -72,9 +97,9 @@ export function spawnPortableSync(command, args, options = {}) {
 
 export function spawnPortable(command, args, options = {}) {
   let invocation;
-  try { invocation = portableInvocation(command, args, options); }
+  try { invocation = startInvocation(command, args, options); }
   catch (error) {
-    if (error.code !== 'ENOENT') throw error;
+    if (!START_FAILURES.has(error.code)) throw error;
     // shaped like a ChildProcess whose start failed: callers attach stream listeners first, then see 'error' and 'close'
     const child = new EventEmitter();
     Object.assign(child, { pid: undefined, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),

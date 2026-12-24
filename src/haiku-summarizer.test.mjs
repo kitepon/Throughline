@@ -61,13 +61,15 @@ test('summarizeToL1: recursion guard returns raw L2 without spawning sidecar or 
   assert.equal(result.source, 'recursion_guard');
 });
 
-test('summarizeToL1: Codex CLI failure falls back to Haiku path', () => {
+test('summarizeToL1: claude host uses its own CLI (haiku, effort low) and never calls codex', () => {
   const dir = mkdtempSync(join(tmpdir(), 'tl-l1-haiku-'));
   try {
     makeBin(
       dir,
       'claude',
       `for await (const _chunk of process.stdin) {}
+const args = process.argv.slice(2);
+if (args[args.indexOf('--model') + 1] !== 'haiku' || args[args.indexOf('--effort') + 1] !== 'low') process.exit(3);
 process.stdout.write('haiku summary\\n');
 `,
     );
@@ -91,7 +93,7 @@ process.exit(9);
     assert.equal(result.summary, 'haiku summary');
     assert.equal(result.fromFallback, false);
     assert.equal(result.source, 'haiku');
-    assert.equal(result.codexCliReason, 'codex_cli_codex_cli_failed');
+    assert.equal(result.reason, undefined);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -182,7 +184,7 @@ test('summarizeToL1: unknown host mode is an explicit error', () => {
         projectPath: '/repo',
         env: { ...process.env },
       }),
-    /requires hostMode/,
+    /requires a known host/,
   );
 });
 
@@ -226,7 +228,7 @@ process.stdout.write('codex summary\\n');
       '--sandbox',
       'read-only',
       '-m',
-      'gpt-5.6-luna',
+      'gpt-6-luna',
       '-c',
       'model_reasoning_effort=low',
       '-C',

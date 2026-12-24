@@ -52,6 +52,7 @@
  */
 
 import { unknownOption } from '../src/cli/arg-guard.mjs';
+import { exitInsideL1Summarizer, inL1Summarizer } from '../src/l1-recursion-guard.mjs';
 
 const [, , cmd, ...rest] = process.argv;
 
@@ -64,9 +65,9 @@ if (cmd !== undefined && !cmd.startsWith('-') && cmd !== 'help' && rest.some(a =
 }
 
 // The L1 summarizer children set these; every hook of an install ends at once inside them (SEC-285).
-if ((process.env.THROUGHLINE_IN_HAIKU_SUBPROCESS === '1' || process.env.THROUGHLINE_IN_CODEX_SUMMARIZER === '1') &&
+if (inL1Summarizer() &&
     ['process-turn', 'session-start', 'prompt-submit', 'pre-compact', 'pre-tool-use', 'claude-forward-wait', 'codex-hook', 'antigravity-hook'].includes(cmd)) {
-  process.exit(0);
+  await exitInsideL1Summarizer({ json: cmd === 'antigravity-hook' });
 }
 
 // hook入口では、送信を明示して有効にした端末だけ、未受領のruntime errorを裏で送るprocessを起こす。
@@ -139,6 +140,9 @@ switch (cmd) {
     process.exitCode = await (await import('../src/cli/remote-context.mjs')).run(cmd, rest);
     break;
   }
+  case 'l1-worker':
+    process.exitCode = await (await import('../src/cli/l1-worker.mjs')).run(rest);
+    break;
   case 'turn-ingest':
     process.exitCode = await (await import('../src/cli/turn-ingest.mjs')).run(rest);
     break;
@@ -450,6 +454,7 @@ Usage:
                               summarize old L2 turns into L1, and write monitor state;
                               automatic current-thread refresh is disabled
   throughline codex-summarize   Summarize captured Codex L2 into L1 via Codex CLI
+  throughline l1-worker         Internal: detached L1 summary after turn-ingest / remote-ingest
                               (requires a codex:<thread-id> session)
   throughline codex-resume      Render Codex active-work context from DB
                               (use --format handoff for a fresh-thread handoff)

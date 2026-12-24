@@ -10,6 +10,16 @@ shipped to npm but were not individually tagged on GitHub.
 
 ## [Unreleased]
 
+### Changed
+
+- L1 summaries use the host's own CLI at the lowest tier with effort `low` (ADR 0084). The default Codex model is `gpt-6-luna`. The Codex Stop hook keeps the raw L2 and exits 0 when the summarizer fails.
+- `turn-ingest` and `remote-ingest` run L1 in a detached worker after the acknowledgement.
+
+### Fixed
+
+- L3 (tool I/O, thinking) of turns whose Stop was missed is recovered for Claude, Grok, Cursor and Antigravity; Grok tool I/O is now captured at all.
+- Codex records reasoning summaries, images and developer messages in L3; remote intake records L3.
+
 ## [0.26.0] - 2026-12-24
 
 ### Added

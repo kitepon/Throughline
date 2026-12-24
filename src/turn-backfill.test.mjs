@@ -60,7 +60,10 @@ test('backfillBodies: multi-fragment group uses last fragment index for both bod
       const result = backfillBodies(db, {
         targetSessionId: 'target', originSessionId: 'origin', transcriptPath: path, now: 999,
       });
-      assert.deepEqual(result, {
+      const { turnRefs, insertedTurnNumbers, ...counts } = result;
+      assert.deepEqual(insertedTurnNumbers, [2, 4]);
+      assert.deepEqual(turnRefs.map((ref) => ref.turnNumber), [2, 4]);
+      assert.deepEqual(counts, {
         groups: 2,
         insertedTurns: 2,
         skippedExisting: 0,
@@ -111,7 +114,7 @@ test('backfillBodies: user-only group is dropped', () => {
       backfillBodies(db, {
         targetSessionId: 'target', originSessionId: 'origin', transcriptPath: path, now: 999,
       }),
-      { groups: 0, insertedTurns: 0, skippedExisting: 0, lastTurnNumber: null, turnNumbers: [] },
+      { groups: 0, insertedTurns: 0, skippedExisting: 0, lastTurnNumber: null, turnNumbers: [], insertedTurnNumbers: [], turnRefs: [] },
     );
   });
 });
@@ -201,13 +204,13 @@ test('backfillBodies: sidechain entries and missing or empty paths produce no gr
         backfillBodies(db, {
           targetSessionId: 'target', originSessionId: 'origin', transcriptPath: null, now: 999,
         }),
-        { groups: 0, insertedTurns: 0, skippedExisting: 0, lastTurnNumber: null, turnNumbers: [] },
+        { groups: 0, insertedTurns: 0, skippedExisting: 0, lastTurnNumber: null, turnNumbers: [], insertedTurnNumbers: [], turnRefs: [] },
       );
       assert.deepEqual(
         backfillBodies(db, {
           targetSessionId: 'target', originSessionId: 'origin', transcriptPath: '', now: 999,
         }),
-        { groups: 0, insertedTurns: 0, skippedExisting: 0, lastTurnNumber: null, turnNumbers: [] },
+        { groups: 0, insertedTurns: 0, skippedExisting: 0, lastTurnNumber: null, turnNumbers: [], insertedTurnNumbers: [], turnRefs: [] },
       );
     },
   );
@@ -568,10 +571,12 @@ test('backfillBodies: 予定が起こしたターンは、前のターンへ足�
     backfillBodies(db, { targetSessionId: 'target', originSessionId: 'origin', transcriptPath: path, now: 999 }));
 
   const first = [human('待ってればいいの？'), entry('assistant', 'はい、待っていて')];
-  assert.deepEqual(run(first), { groups: 1, insertedTurns: 1, skippedExisting: 0, lastTurnNumber: 1, turnNumbers: [1] });
+  assert.deepEqual(run(first).turnNumbers, [1]);
 
   const result = run([...first, fire, scheduled, entry('assistant', 'Idle になった'), entry('assistant', '結果を送った')]);
-  assert.deepEqual(result, { groups: 2, insertedTurns: 1, skippedExisting: 1, lastTurnNumber: 4, turnNumbers: [1, 4] });
+  const { turnRefs, insertedTurnNumbers, ...counts } = result;
+  assert.deepEqual(counts, { groups: 2, insertedTurns: 1, skippedExisting: 1, lastTurnNumber: 4, turnNumbers: [1, 4] });
+  assert.deepEqual(insertedTurnNumbers, [4]);
   assert.deepEqual(db.prepare('SELECT turn_number, role, text, turn_start FROM bodies ORDER BY turn_number, role DESC').all().map((r) => ({ ...r })), [
     { turn_number: 1, role: 'user', text: '待ってればいいの？', turn_start: 'prompt' },
     { turn_number: 1, role: 'assistant', text: 'はい、待っていて', turn_start: null },
@@ -589,8 +594,9 @@ test('backfillBodies: 保存の後に断片が増えた群は、保存した番�
   const first = [entry('user', '依頼', undefined, { origin: { kind: 'human' } }), entry('assistant', '途中の報告')];
   run(first);
   // 群の代表は 3 へ移るが、bodies にあるのは 1。3 を返すと、受領を出す所で「completed pair was not captured」になる。
-  assert.deepEqual(run([...first, meta, entry('assistant', '最終回答')]),
-    { groups: 1, insertedTurns: 0, skippedExisting: 1, lastTurnNumber: 1, turnNumbers: [1] });
+  const { turnRefs, insertedTurnNumbers, ...counts } = run([...first, meta, entry('assistant', '最終回答')]);
+  assert.deepEqual(insertedTurnNumbers, []);
+  assert.deepEqual(counts, { groups: 1, insertedTurns: 0, skippedExisting: 1, lastTurnNumber: 1, turnNumbers: [1] });
 });
 
 function pick(result) {

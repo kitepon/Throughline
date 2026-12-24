@@ -4,7 +4,7 @@ Throughlineは、5つのhost（Claude Code、Codex、Grok、Cursor、Antigravity
 
 ## 詳細正本
 
-- [入口と記録・引継ぎ](current-entrypoints.md): CLI dispatch、SessionStart、DB、初回handoff、Stopの保存/receipt/L1/L3、Codex専用capture/hook、host adapter。
+- [入口と記録・引継ぎ](current-entrypoints.md): CLI dispatch、SessionStart、DB、初回handoff、Stopの保存/receipt/L3/L1、Codex専用capture/hook、host adapter。
 - [自動継続・旧会話入力・OS起動](current-continuation.md): Claudeのrecord/accepted/inboxと、Codexの停止準備/不変snapshot/mutation stage/公開配送API。Grok手動継続とOS共通部品。
 - [文脈復元・observer・外部文脈](current-projections.md): 予算付きpush/pull、固定page/cursorと本文freshness、wait取消、auditor/caveat/room。
 - [手動継続・trim・app-server診断](current-manual-continuation.md): 新threadへの記憶注入とモデル開始、同threadのrollback/injectとdurable診断、通信中断/cleanup。

@@ -13,7 +13,7 @@ hook file on managed seats and installs the same group from Throughline's E1 des
 | --- | --- |
 | `install`, `uninstall`, `harness-entries --json --antigravity` | One group: `{"throughline": {"SessionStart": [command], "Stop": [command]}}`. `install` and `install --own-files` place `~/.gemini/config/skills/tl/SKILL.md`; a symlink or a file without the Throughline marker is left alone. |
 | `antigravity-hook session-start` | For a new top-level conversation, consume the project baton, merge the predecessor and answer `injectSteps` with one system message. Subagents, forks, replayed events and projects without a baton answer `{}`. |
-| `antigravity-hook stop` | Write the baton when the last input is `/tl`. On success, commit the latest prompt and final answer as L2 (following `merged_into`), then L3 from the same turn and the shared lazy L1 step. |
+| `antigravity-hook stop` | Write the baton when the last input is `/tl`. On success, commit every uncaptured completed turn as L2 (following `merged_into`), then L3 for new, latest and L3-less turns, and the lazy L1 step with `agy`. |
 | `handoff-context --project <path> --json --disclosure silent --sessions recent` | Read-only v1 context for launchers. BellTeam owns startup-file preparation and launch. |
 
 ## Data flow
@@ -37,8 +37,9 @@ flowchart LR
 Capture is synchronous on Stop. A cancelled or failed turn adds no pair. A missing transcript,
 invalid binding or database write failure leaves existing memory intact and reports a fixed
 diagnostic without quoting conversation text. Repeated Stop invocations for the same prompt are
-idempotent. L3 holds thinking, tool input and tool output of the current turn: each tool call of a
-`PLANNER_RESPONSE` is paired with the following `MODEL`/`GENERIC` rows in order. An L3 or L1 failure
+idempotent. L3 holds thinking, tool input and tool output of every completed turn (each tool call of a
+`PLANNER_RESPONSE` is paired with the following `MODEL`/`GENERIC` rows in order), `SYSTEM_MESSAGE` rows
+except Throughline's own handoff, and image `media`. An L3 or L1 failure
 keeps L2. Turns without a successful Stop are outside the capture boundary. The log stays read-only.
 
 ## Not provided
