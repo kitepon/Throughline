@@ -87,11 +87,11 @@ Errors expose fixed codes and recovery cursors, never transcript text or native
 paths. SQLite releases its write lock on close/process exit. Private file and
 directory modes/ACLs protect transcript contents; no secret is requested.
 
-This addition covers raw transcript durability and L2 short-term handoff. Raw
-tool/thinking/system lines remain preserved. It does not run L1 summarization,
-project remote L3 into `details`, or add a completed Observer feed. Existing
-local hooks, L1/L3, Observer receipts and local handoff remain unchanged.
-The existing renderer's `recall`/`detail` hints require access to this server-side
+This intake covers raw transcript durability, L2 short-term handoff and L3. After the commit it
+backfills `details` from the accumulated lines ([ADR 0084](../adr/0084-harness-parity-l1-l3.md)); an L3
+failure is logged (`REMOTE_INGEST_L3_FAILED`) and keeps L2 and the ACK. Past the 20-turn window it starts
+the detached `l1-worker` (`claude`, see [turn intake](turn-ingest.md#scope) for its states). It adds no
+completed Observer feed. The existing renderer's `recall`/`detail` hints require access to this server-side
 store; a terminal-side pull transport is outside this short-term memory API.
 Focused verification covers replay/overlap/conflict/gap, Unicode/CRLF offsets,
 restart and failed transaction recovery, late/page-split final text, empty reads,

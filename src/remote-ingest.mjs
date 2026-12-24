@@ -5,7 +5,11 @@ import { join } from 'node:path';
 
 import { openDb } from './db.mjs';
 import { readRecentProjectHandoffContext } from './cli/handoff-context.mjs';
-import { groupTranscriptTurns, parseTranscript } from './transcript-reader.mjs';
+import { groupTranscriptTurns, parseJsonlEntries, parseTranscript } from './transcript-reader.mjs';
+import { backfillDetails, buildTurnTuples } from './detail-backfill.mjs';
+import { needsLazyL1, triggerLazyL1BestEffort } from './l1-worker-trigger.mjs';
+import { logHookFailure } from './hook-failure-log.mjs';
+import { CLAUDE_HOST } from './hosts/identity.mjs';
 import { markForkSession } from './session-kind.mjs';
 import { applyAndVerifyWindowsAcl, createWindowsPrivateFile, isWindows, verifyWindowsAcl } from './os/windows-acl.mjs';
 import { dataRoot } from './storage-roots.mjs';
@@ -53,7 +57,9 @@ function rangeError(code, claudeSessionId, offset) {
 }
 
 /** Only the bound native provider may supply completed-prefix lines (C7). */
-export function ingestRemoteTranscript(input, { home = homedir(), now = Date.now(), fork: forkArg = false } = {}) {
+export function ingestRemoteTranscript(input, {
+  home = homedir(), now = Date.now(), fork: forkArg = false, trigger = triggerLazyL1BestEffort,
+} = {}) {
   if (!input || typeof input !== 'object') throw new TypeError('E_REMOTE_INPUT');
   const { botId, sessionName, launchId, claudeSessionId, entries, cursor, sessionKind, parentSessionId, forkId } = input;
   [botId, sessionName, claudeSessionId].forEach(identifier);
@@ -96,6 +102,7 @@ export function ingestRemoteTranscript(input, { home = homedir(), now = Date.now
     if (!incoming.subarray(0, overlap).equals(source.subarray(start, start + overlap))) {
       throw rangeError('E_REMOTE_CONFLICT', claudeSessionId, offset);
     }
+    let captured = null;
     if (cursor.offset > offset) {
       const combined = Buffer.concat([source, incoming.subarray(overlap)]);
       const groups = groupTranscriptTurns(parseTranscript(combined.toString('utf8')));
@@ -123,9 +130,30 @@ export function ingestRemoteTranscript(input, { home = homedir(), now = Date.now
           session_name = excluded.session_name, launch_id = excluded.launch_id,
           source = excluded.source, offset = excluded.offset`)
         .run(claudeSessionId, sessionName, launchId, combined, cursor.offset);
+      captured = { sessionId, combined, groups };
     }
     db.exec('COMMIT');
     active = false;
+    if (captured) {
+      // L2 は確定済み。L3 の失敗は記録して、ACK は返す。
+      try {
+        const turnRefs = captured.groups.map((group) => ({
+          userTurnNumber: group.user.turn_number, turnNumber: group.user.turn_number, at: group.representative.timestamp,
+        }));
+        backfillDetails(db, {
+          targetSessionId: captured.sessionId,
+          originSessionId: captured.sessionId,
+          // byte page でターンが分かれて届くので、毎回すべて読み直す（source_id で冪等）。
+          turnTuples: buildTurnTuples(parseJsonlEntries(captured.combined.toString('utf8')), turnRefs, () => true),
+          now,
+        });
+      } catch (error) {
+        logHookFailure('REMOTE_INGEST_L3_FAILED', error);
+      }
+      if (needsLazyL1(db, captured.sessionId)) {
+        trigger({ dbPath: paths.dbPath, sessionId: captured.sessionId, projectPath: paths.projectPath, host: CLAUDE_HOST });
+      }
+    }
     return { ackedCursor: { claudeSessionId, offset: Math.max(offset, cursor.offset) } };
   } finally {
     try { if (active) db.exec('ROLLBACK'); }

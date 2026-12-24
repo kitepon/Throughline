@@ -16,7 +16,8 @@ Remote Claude C7 intake is supplied by `remote-ingest --json` (fork seats:
 wire contract is [remote intake](docs/architecture/remote-ingest.md). Each Bot's
 raw transcript, L2 and cursor share a separate SQLite transaction; the shared
 local-seat DB/schema and hooks are unchanged. Native Stop establishes the input
-completion boundary. Remote L1/L3/Observer projection is outside this addition.
+completion boundary. Remote intake also records L3 and starts the L1 worker (ADR 0084);
+Observer projection is outside it.
 
 **Throughline** は Claude Code の hooks プラグインで、会話ターンを 3 層 (L1/L2/L3) に分解して SQLite に保存し、`/clear` 後も記憶を復元します。加えてマルチセッション対応のトークンモニター CLI も同梱しています。
 
@@ -152,7 +153,10 @@ DB記憶を別プロセスへ渡す作業は [README.md](README.md) の `handoff
 | [src/runtime-error-store.mjs](src/runtime-error-store.mjs) | Throughline所有のlocal runtime error設定・aggregate。`runtime-errors enable|disable --json`が製品configを管理し、有効時だけ固定code/templateをSHA-256 fingerprintで集約する。private atomic store、monotonic cursor/ack、resolve/reopen、unacked保護retention、bounded snapshot/diagnosticsを提供する。dotagents config、network I/O、raw exception/stderr/stack/prompt/session/path/contextは扱わない |
 | [src/runtime-error-report.mjs](src/runtime-error-report.mjs) | runtime error aggregateの送信（ADR 0025 / 0030）。既定は無効で、`runtime-errors report-enable --credential-file <path>`で有効にした端末だけが、credential fileの宛先へsnapshotの公開項目を送る。本文へHMAC署名を付けてsecretは送らず、200・accepted・report_id一致・応答署名一致の時だけackする。未受領の記録が無い時は、受け口へ届いた版（stateの`last_reported_version`）と今の版が違う時だけ、空のreportを1回送る。送信状態（時刻と結果の固定code）はstoreと同じlockの下のprivate fileに持ち、宛先・credential・pathは返さない |
 | [src/runtime-error-report-trigger.mjs](src/runtime-error-report-trigger.mjs) | hook入口（`process-turn`・`session-start`・`prompt-submit`・`codex-hook`）から呼ぶ軽い判定。送信設定と次の時刻を読むだけで、過ぎていれば`runtime-errors report --background`を切り離して起こす。ACL検証・lock・通信はしない。送信設定とstateのpath、設定の厳密な形もここが持つ |
-| [src/haiku-summarizer.mjs](src/haiku-summarizer.mjs) | L2 → L1 要約。目標量は削減割合（既定 0.2 = 1/5、`THROUGHLINE_L1_RATIO`。不正値は explicit error）で決め、割合から換算した「約N文字」をプロンプトへ渡す。`hostMode: 'claude-primary'` の backend 順序は Codex CLI（既定 `gpt-5.6-luna` / effort `low`、`THROUGHLINE_L1_MODEL` / `THROUGHLINE_L1_EFFORT` で変更可。`--ignore-user-config` でもモデルが明示されるよう `-m` を必ず渡す）→ Claude Haiku → raw L2。失敗理由は`codexCliReason`に記録。`hostMode: 'codex-primary'` では Codex CLI backend 一本で、失敗時は fallback せず explicit error。モデル・effort・割合の選定根拠は [ADR 0015](docs/adr/0015-l1-summarizer-model-effort-ratio.md)（実測評価） |
+| [src/haiku-summarizer.mjs](src/haiku-summarizer.mjs) | L2 → L1 要約（全hostのbackend）。host自身のCLIの最下位モデル・effort low、失敗はraw L2。`THROUGHLINE_L1_MODEL_<HOST>` / `THROUGHLINE_L1_EFFORT_<HOST>`、割合は`THROUGHLINE_L1_RATIO`。明示の`codex-summarize`とCodex自動継続だけは失敗を明示する（[ADR 0084](docs/adr/0084-harness-parity-l1-l3.md)） |
+| [src/l1-worker-trigger.mjs](src/l1-worker-trigger.mjs) / [src/cli/l1-worker.mjs](src/cli/l1-worker.mjs) | 同期の取り込み（turn-ingest / remote-ingest）がACKを返した後の、切り離したL1要約。会話ごとのlockfileで1つにする |
+| [src/detail-backfill.mjs](src/detail-backfill.mjs) | ターンごとのL3の回収（新規・今のターン・L2だけのターン） |
+| [src/l1-recursion-guard.mjs](src/l1-recursion-guard.mjs) | 要約の子processの中で全hookを終わらせる |
 | [src/trim-model.mjs](src/trim-model.mjs) | `throughline trim --dry-run` の plan builder。captured turns / keep-recent / rollback candidate / host boundary / curated memory preview / context reduction estimate を計算する。`--memo-stdin` の current-work memo を先頭に含められる。Codex guarded execute は live app-server guard までの実装であり、restart-safe 成功とは扱わない |
 | [src/vscode-task.mjs](src/vscode-task.mjs) | VSCode の `.vscode/tasks.json` を自動プロビジョニング（token-monitor の folderOpen 自動起動）。`ensureMonitorTaskFile` は `throughline install` と **SessionStart / Stop / UserPromptSubmit の 3 hook すべて**から呼ばれる。冪等性ガード付きなので重複呼び出し安全。install または 1 つの hook が発火すれば tasks.json が生える。純 JSON は安全にマージ、JSONC は触らず stderr で手動手順を 1 度だけ案内。**v0.3.23 以降**: `findMonitorTaskIndex` + `isMonitorTaskBroken` で「既存タスクの絶対パスが現環境に存在しない」を検知して `command` / `args` だけを差し替え修復する (`action: 'repaired'`)。クロス環境 (Windows ↔ WSL2 / Linux ↔ macOS) で commit された tasks.json が壊れる問題を解消。`label` / `presentation` 等のユーザーカスタマイズは保持する。**v0.3.24 以降**: `shouldRecommendGitignore` で「git リポジトリ内かつ `.gitignore` に `.vscode/tasks.json` 系エントリが無い」を判定し、created/merged/repaired 時に 1 度だけ stdout に `<system-reminder>` で除外推奨を出す（`.throughline-gitignore-noted` marker で再発抑止）|
 | [src/terminal-size.mjs](src/terminal-size.mjs) | OSC 18t (`\x1b[18t`) で端末に実幅を問い合わせるユーティリティ。Windows ConPTY + VSCode task terminal では `process.stdout.columns` が凍結するので、stdin を raw mode で listen して `\x1b[8;rows;cols t` 応答を parse する。Ctrl+C 検知 (0x03) と stop() での raw mode 解除も担当 |
@@ -223,7 +227,8 @@ DB記憶を別プロセスへ渡す作業は [README.md](README.md) の `handoff
 | [src/cli/runtime-errors.test.mjs](src/cli/runtime-errors.test.mjs) | runtime error CLI の厳格な引数面、JSON-only snapshot/diagnostics、固定秘匿 failure |
 | [src/runtime-error-report.test.mjs](src/runtime-error-report.test.mjs) | 受け口契約の署名試験値、既定で送らないこと、送る項目と署名、検証できない200でackしないこと、拒否ごとの間隔、background の間隔と hook 入口の trigger、不正な credential file を使わないこと、CLI が宛先・credential・path を出さないこと |
 | [src/handoff-record.test.mjs](src/handoff-record.test.mjs) | `buildHandoffRecord` の stable projection、origin 除外、空 projection |
-| [src/haiku-summarizer.test.mjs](src/haiku-summarizer.test.mjs) | L2 → L1 要約の host mode 分岐、Codex CLI失敗時のHaiku経路、Codex CLI backend、Codex CLI failure 非 fallback、再帰ガード |
+| [src/haiku-summarizer.test.mjs](src/haiku-summarizer.test.mjs) | L2 → L1 要約のhost別backend、Codexのstrict失敗、再帰ガード |
+| [src/l1-l3-parity.test.mjs](src/l1-l3-parity.test.mjs) | ADR 0084: L3の回収、host別の記録形式、要約CLIの起動、l1-worker、再帰ガード、実行ファイル解決 |
 | [src/handoff-preview.test.mjs](src/handoff-preview.test.mjs) | `throughline handoff-preview` の explicit session / cwd latest session 出力 |
 | [src/cli/handoff-context.test.mjs](src/cli/handoff-context.test.mjs) | `throughline handoff-context` が既存rendererと完全一致する文脈を返し、L1/L2/L3のsession所有権と`merged_into`を変えず、DB不在時に作成しない契約。`--sessions recent`が同じprojectの前のsessionだけを足し、sessionが1つの時は既定と同じ`context`を返し、`--session`との併用を拒む契約 |
 | [src/sc-detail.test.mjs](src/sc-detail.test.mjs) | `throughline detail` の時刻・日付つき時刻・範囲の解釈、日付を省いた時に今日から遡って最も新しい日のターンを返すこと、cwdのprojectだけを対象にすること |
@@ -296,7 +301,7 @@ global install 時は Codex 側も [src/cli/install.mjs](src/cli/install.mjs) �
 
 あわせて `~/.codex/config.toml` の `[features].hooks = true` を有効化し（旧名 `codex_hooks` の行は値によらず外す）、`~/.codex/skills/throughline` に `$throughline` skill を配置する。`throughline uninstall` は Throughline 管理の Codex UserPromptSubmit / PostToolUse / Stop hook と skill だけを削除し、Caveat / Spotter など既存の非 Throughline hook / skill は保持する。
 
-- **Claude Stop は `async: true`、Codex hooks は `async: false` で登録する。** Claude 側の `throughline process-turn` は内部で `claude -p --model haiku` subprocess を起動するため、同期実行だとターン完了 → ユーザー表示を数秒〜数十秒ブロックしていた。Claude L1 要約は**次** SessionStart 注入用なので今ターンをブロックする必要がない → async 化。Codex 側は Caveat の実測済み Codex hook と同じく同期登録にする。Codex `async: true` では Throughline DB capture / monitor state write が自然に進んだか確認しづらく、既存登録済み hook も `throughline install` で `async: false` に更新する。
+- **Claude Stop は `async: true`、Codex hooks は `async: false` で登録する。** Claude 側の `throughline process-turn` は内部で要約の subprocess を起動するため、同期実行だとターン完了 → ユーザー表示を数秒〜数十秒ブロックしていた。Claude L1 要約は**次** SessionStart 注入用なので今ターンをブロックする必要がない → async 化。Codex 側は Caveat の実測済み Codex hook と同じく同期登録にする。Codex `async: true` では Throughline DB capture / monitor state write が自然に進んだか確認しづらく、既存登録済み hook も `throughline install` で `async: false` に更新する。
 - Codex hooks は bare `throughline codex-hook ...` ではなく、絶対 node path + installed `bin/throughline.mjs` で登録する。Codex App Server / VSCode host の PATH は対話 shell と一致しないことがあり、Caveat の動作実績もこの絶対パス型だった。既存の bare Throughline Codex hook は次回 `throughline install` で絶対パス型へ置換する。
 - hook shape 変更前から開いている Codex VSCode session は、変更後の自然 Stop smoke として扱わない。Codex host が session 開始時に hook config を読んでいる可能性を排除できないため、VSCode-origin を実測する場合は変更後に新しい Codex session を開始して `doctor --codex` で latest DB session を確認する。
 - `doctor --codex` は `~/.codex/hooks.json` の登録有無だけでなく、Codex の新 hook trust gate (`~/.codex/config.toml` の `[hooks.state."<hooks.json>:event:i:j"].trusted_hash`) も表示する。`registered` でも `trusted: no` の hook は Codex の hook 受け入れメニューで承認されるまで実行されない可能性がある。
@@ -308,7 +313,7 @@ global install 時は Codex 側も [src/cli/install.mjs](src/cli/install.mjs) �
 - Codex Stop hook は automatic refresh mutation を実行しない。verified usage が `75%` 以上でも rollback / inject を送らず、capture / L1 summarize / monitor state write のあと `codex_auto_refresh_disabled` を返す。current-thread rollback / inject は明示 `trim --execute --host codex` の診断用 path に限定する。
 - Codex guarded trim の rollback source は rollout を使って計画するが、実 rollback 直前に app-server `thread/read` / `thread/resume` が同じ turn count を返し、rollout count と差がある場合は app-server 側の差分で `numTurns` を補正する。turn-count mismatch は診断であり mutation 前 blocker ではない。注入 memory は Throughline DB の `/tl` contract を正とする。`--session` 未指定時の Codex memory source は現在の `CODEX_THREAD_ID` / `THROUGHLINE_CODEX_THREAD_ID` に対応する `codex:<thread_id>` であり、同じ project の latest session へ fallback しない。古い turn は L1 summaries、直近 20 turn は L2 full bodies、L3 は reference only で、L3 bodies / tool payloads は注入しない。rollout preview を DB memory の代わりとして注入せず、DB memory が無い execute は mutation 前に拒否する。`codex-host-primitive-audit` と restore-safety diagnostics は表示するが、mutation 前 blocker にはしない。`doctor --codex` と `doctor --trim --host codex` はこの inject memory source / contract / L1-L2-L3 counts を表示する。
 - Codex trim の削減量は host tokenizer の厳密実測ではなく、現時点では rollout text の `chars / 4` heuristic estimate として dry-run に表示する。rollback candidate turns が 0 の場合は、削減量も 0 と明示する。
-- L2 → L1 要約は現行実装で唯一の subagent 的 external model call。backend 順序は Codex CLI（既定 `gpt-5.6-luna`@`low`、ADR 0015 の実測評価で選定）→ Claude Haiku → raw L2。この順序はClaude-primaryに限り、Codex-primaryはCodex CLIだけを使って失敗を明示する。削減割合は既定 1/5 で `THROUGHLINE_L1_RATIO` により変更できる。Claude `/tl` はbatonを置き、memoは書かない
+- L2 → L1 要約は現行実装で唯一の subagent 的 external model call。host自身のCLIの最下位モデル・effort low、失敗はraw L2（[ADR 0084](docs/adr/0084-harness-parity-l1-l3.md)）。削減割合は既定 1/5 で `THROUGHLINE_L1_RATIO` により変更できる。Claude `/tl` はbatonを置き、memoは書かない
 - Claude CLI を実際に呼ぶテスト / smoke は、明示的に必要な場合だけ実行し、モデルは Haiku を使う。他モデルを使う必要がある場合は根拠を残してから実行する
 - 現行 install は Throughline 管理 Codex hook の shape を更新する。同じ `throughline codex-hook stop` command が既にあっても、絶対パス型 command / `timeout` / `async` などを [src/cli/install.mjs](src/cli/install.mjs) の生成値に合わせる。旧 `timeoutSec` entry も command identity で除去し、canonical entryへ置換する。ただし、登録済みの絶対パス型 command が今の node と `throughline.mjs` の実体（realpath）を指している時は、その文字列のまま書く（[ADR 0052](docs/adr/0052-install-keeps-registered-codex-hook-command.md)）。node の表記は入れる側の PATH で変わり、Codex は命令の文字列で hook の信用を決めるので、表記だけを書き換えると信用済みの hook が `modified` になり、新しい会話が「Hooks need review」で止まる。
 - **UserPromptSubmit** は二相ハンドオフ第二相 (pending intent 消費 + merge + 予算内注入) + `/tl` バトン書き込み + VSCode tasks.json 自動プロビジョニングの3役 (ADR 0014)。`/clear`互換分岐は残るが、組み込み`/clear`は実測したクライアントからこのhookへ届かない。Grok `/tl` のあとだけ `throughline grok-continue --session <id>` を副作用で呼ぶ。Claude / Codex と Grok `/clear` では呼ばない。注入がこの hook に移ったため、SessionStart 側の注入は廃止（旧「二重注入回避」制約は消滅）。tasks.json 作成は SessionStart / Stop にも同じ呼び出しがあり、どれか 1 つでも発火すれば生成される（冪等）
@@ -416,7 +421,7 @@ EOF
 - **データベース**: `node:sqlite`（Node.js 組み込み、同期 API）
 - **外部依存**: `aiterm-steer-delivery`（自動継続の公開配送API。版の正本はpackage.json）
 - **対応プラットフォーム**: Windows、Linux、macOS
-- **L1 要約 backend**: 既定は Codex CLI `gpt-5.6-luna`@`low`（Codex 契約の認証、ADR 0015）。Claude-primaryは失敗時に `claude -p --model claude-haiku-4-5-20251001`、さらに失敗時はraw L2へ進む。Codex-primaryはCodex CLIだけを使い、失敗を明示する。Claude経路はClaude Max認証を使いAPIキー不要
+- **L1 要約 backend**: host自身のCLI（ADR 0084の表）。APIキー不要
 
 ---
 

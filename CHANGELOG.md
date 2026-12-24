@@ -10,6 +10,18 @@ shipped to npm but were not individually tagged on GitHub.
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-25
+
+### Changed
+
+- L1 summaries use the host's own CLI at the lowest tier with effort `low` (ADR 0084). The default Codex model is `gpt-6-luna`. The Codex Stop hook keeps the raw L2 and exits 0 when the summarizer fails.
+- `turn-ingest` and `remote-ingest` run L1 in a detached worker after the acknowledgement.
+
+### Fixed
+
+- L3 (tool I/O, thinking) of turns whose Stop was missed is recovered for Claude, Grok, Cursor and Antigravity; Grok tool I/O is now captured at all.
+- Codex records reasoning summaries, images and developer messages in L3; remote intake records L3.
+
 ## [0.26.0] - 2026-12-24
 
 ### Added
@@ -3119,7 +3131,8 @@ two attempts, instrument first instead of patching again.
 
 ---
 
-[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.26.0...HEAD
+[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.27.0...HEAD
+[0.27.0]: https://github.com/kitepon/Throughline/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/kitepon/Throughline/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/kitepon/Throughline/compare/v0.24.3...v0.25.0
 [0.24.3]: https://github.com/kitepon/Throughline/compare/v0.24.2...v0.24.3

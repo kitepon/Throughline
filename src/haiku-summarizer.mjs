@@ -1,73 +1,64 @@
 /**
- * haiku-summarizer.mjs — L1 要約生成
+ * haiku-summarizer.mjs — L1 要約生成（名前は歴史的経緯。全 host の backend を持つ）
  *
- * 基本方針 (モデル・比率の根拠は ADR 0015 の実測評価):
- *   - Claude primary の backend 順序: Codex CLI (既定 gpt-5.6-luna / effort low) → Claude Haiku
- *     → L2 全文を L1 に入れる（情報欠損ゼロ）。各段の失敗理由は結果に記録する。
- *   - Codex primary では、Codex CLI backend を使い、失敗時は Haiku / raw L2 へ
- *     fallback せず explicit error にする。
- *   - 要約の目標量は削減割合で決める（既定 1/5 = 0.2）。プロンプトへは割合から
- *     換算した「約N文字」で渡す（LLM の長さ制御は割合指定より文字数指定が安定）。
+ * 方針 (ADR 0084):
+ *   - 要約は、会話した host 自身の CLI の最下位モデルを effort low で呼ぶ。
+ *     失敗したら L2 全文をそのまま L1 にする（情報欠損ゼロ）。理由は結果に記録する。
+ *   - strict（明示の `codex-summarize` と Codex 自動継続）は、raw L2 へ落とさず explicit error にする。
+ *   - 要約の目標量は削減割合で決める（既定 1/5 = 0.2）。
  *
- * 設定 (env):
- *   - THROUGHLINE_L1_MODEL:  Codex CLI 要約モデル (既定 'gpt-5.6-luna')
- *   - THROUGHLINE_L1_EFFORT: Codex CLI reasoning effort (既定 'low')
- *   - THROUGHLINE_L1_RATIO:  削減割合 (0 < r <= 1、既定 0.2 = 元の 1/5)。
- *     不正値は黙って既定に落とさず explicit error にする。
+ * 設定 (env。`<HOST>` は CLAUDE / CODEX / GROK / CURSOR / ANTIGRAVITY / GEMINI_WEB):
+ *   - THROUGHLINE_L1_MODEL_<HOST> → THROUGHLINE_L1_MODEL → host の既定
+ *   - THROUGHLINE_L1_EFFORT_<HOST> → THROUGHLINE_L1_EFFORT → host の既定
+ *   - THROUGHLINE_L1_RATIO: 削減割合 (0 < r <= 1、既定 0.2)。不正値は explicit error。
+ *   - THROUGHLINE_{CLAUDE,CODEX,GROK,CURSOR,AGY}_CLI_BIN: CLI の実行ファイル
  *
- * Claude Haiku 経路:
- *   Claude Max 契約前提。`claude -p --model claude-haiku-4-5-20251001`
- *   を子プロセス起動する。Anthropic API キーは使わない（Claude Code CLI が
- *   Max 契約の認証を持っている前提）。
- *
- * 【Haiku 再帰暴走の根本対策: 隔離 cwd で spawn】
- *   素朴に `claude -p` を spawn すると subprocess が同じ .claude/settings.json を
- *   読んで Throughline の Stop hook を起動し、無限再帰になる。
- *
- *   これを物理的に不可能にするため、subprocess は Throughline の project-local
- *   設定が見つからない空ディレクトリ（~/.throughline/haiku-workdir/）を cwd に
- *   して起動する。Claude Code は cwd 起点で .claude/settings.json を探すので、
- *   project-local 設定はロードされない。global (~/.claude/settings.json) のみ
- *   適用されるが、そこに Throughline hook は置かれない運用前提。
- *
- *   複数プロジェクト・複数セッションで並列実行しても互いに干渉しない（各呼び出し
- *   は独立した subprocess、ロックなし）。
- *
- *   さらに三重防御として env var THROUGHLINE_IN_HAIKU_SUBPROCESS=1 も設定する。
- *   万一 global に Throughline hook が紛れ込んでも turn-processor 冒頭で exit する。
- *
- * 失敗時のポリシー:
- *   1. 2 回までリトライ
- *   2. それでも失敗したら L2 全文を L1 に入れる（情報欠損ゼロ）
+ * 子 process は隔離した空の cwd（~/.throughline/l1-workdir/）で起動し、再帰ガードの env を渡す。
+ * 本文は外から来たものなので、道具・MCP を使えない形で起動する (SEC-285)。
  */
 
-import { join } from 'path';
+import { randomUUID } from 'node:crypto';
+import { rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { spawnPortableSync } from './os/portable-spawn-sync.mjs';
 import { dataRoot } from './storage-roots.mjs';
 import { ensurePrivateDir } from './private-fs.mjs';
+import { inL1Summarizer, l1SummarizerEnv } from './l1-recursion-guard.mjs';
 
-const MODEL = 'claude-haiku-4-5-20251001';
-// Codex CLI 要約の既定。gpt-5.6-luna@low@1/5 は 2026-07-17 の実測評価で選定
-// (8 実ソース × effort {none,low,medium} × 2 反復、要点拾い率 low=93% で
-//  medium と同点・none+4pt、レイテンシ median 12.4s。ADR 0015)。
-const L1_DEFAULT_CODEX_MODEL = 'gpt-5.6-luna';
-const L1_DEFAULT_CODEX_EFFORT = 'low';
+export const L1_HOST_DEFAULTS = Object.freeze({
+  claude: { model: 'haiku', effort: 'low' },
+  codex: { model: 'gpt-6-luna', effort: 'low' },
+  grok: { model: 'grok-4.7', effort: 'low' },
+  // composer には effort の指定口が無い。
+  cursor: { model: 'composer-2.5', effort: null },
+  antigravity: { model: 'gemini-helium-low', effort: 'low' },
+  'gemini-web': { model: 'gemini-helium-low', effort: 'low' },
+});
+const HOST_MODES = { 'claude-primary': 'claude', 'codex-primary': 'codex' };
 const L1_DEFAULT_RATIO = 0.2; // 元テキストの 1/5
-const MAX_RETRIES = 2;
-const TIMEOUT_MS = 30_000;
-const CODEX_CLI_TIMEOUT_MS = 60_000;
-const RECURSION_GUARD_ENV = 'THROUGHLINE_IN_HAIKU_SUBPROCESS';
-const CODEX_SUMMARIZER_GUARD_ENV = 'THROUGHLINE_IN_CODEX_SUMMARIZER';
+// claude だけは一時的な失敗をやり直す。実行ファイルが無い失敗（ENOENT）はやり直さない。
+const CLAUDE_MAX_RETRIES = 2;
+const CLAUDE_TIMEOUT_MS = 30_000;
+const CLI_TIMEOUT_MS = 60_000;
 
 // 隔離 cwd: Throughline project-local 設定が見つからない空ディレクトリ
-const HAIKU_WORKDIR = join(dataRoot(), 'haiku-workdir');
+const L1_WORKDIR = join(dataRoot(), 'l1-workdir');
 
 function ensureWorkdir() {
   try {
-    ensurePrivateDir(HAIKU_WORKDIR);
+    ensurePrivateDir(L1_WORKDIR);
   } catch {
-    // ignore
+    // 作れない時は CLI の起動が失敗し、理由つきの raw L2 になる。
   }
+}
+
+export function resolveL1Backend(host, env = process.env) {
+  const defaults = L1_HOST_DEFAULTS[host];
+  const suffix = host.toUpperCase().replaceAll('-', '_');
+  return {
+    model: env[`THROUGHLINE_L1_MODEL_${suffix}`] || env.THROUGHLINE_L1_MODEL || defaults.model,
+    effort: defaults.effort && (env[`THROUGHLINE_L1_EFFORT_${suffix}`] || env.THROUGHLINE_L1_EFFORT || defaults.effort),
+  };
 }
 
 /**
@@ -85,14 +76,6 @@ export function resolveL1Ratio(env = process.env) {
     );
   }
   return ratio;
-}
-
-function resolveL1CodexModel(env) {
-  return env.THROUGHLINE_L1_MODEL || L1_DEFAULT_CODEX_MODEL;
-}
-
-function resolveL1CodexEffort(env) {
-  return env.THROUGHLINE_L1_EFFORT || L1_DEFAULT_CODEX_EFFORT;
 }
 
 function buildPrompt(l2Text, ratio) {
@@ -124,42 +107,6 @@ function compactSubprocessStderr(stderr) {
   return `${compacted.slice(0, 1_500)}\n...[stderr truncated]...\n${compacted.slice(-3_500)}`;
 }
 
-function summarizeWithHaiku(l2Text, prompt, env) {
-  // child_process に渡す env: 親の env を継承しつつ再帰ガードをセット
-  const childEnv = { ...env, [RECURSION_GUARD_ENV]: '1' };
-
-  // 隔離 cwd を準備（project-local .claude/settings.json が見えない場所）
-  ensureWorkdir();
-
-  let reason = 'spawn_error'; // bounded token, never prompt or L2 text
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-    try {
-      // no tools and no MCP servers: the text comes from outside and is only summarized (SEC-285); --tools is variadic, so a flag follows it
-      const result = spawnPortableSync('claude', ['-p', '--model', MODEL, '--tools', '', '--strict-mcp-config', prompt], {
-        input: l2Text,
-        encoding: 'utf8',
-        timeout: TIMEOUT_MS,
-        env: childEnv,
-        cwd: HAIKU_WORKDIR, // ← これが再帰防止の本丸
-      });
-
-      if (result.status === 0 && result.stdout) {
-        const summary = result.stdout.trim();
-        if (summary) return { summary, fromFallback: false, source: 'haiku' };
-      }
-      // status != 0 や空出力は失敗とみなしてリトライ
-      reason = result.error?.code === 'ETIMEDOUT' || result.signal ? 'timeout' : result.error ? 'spawn_error'
-        : result.status === 0 ? 'empty_output' : `exit_${result.status}`;
-    } catch {
-      // spawn 失敗 (ENOENT 等) もリトライ
-      reason = 'spawn_error';
-    }
-  }
-
-  // 全リトライ失敗 → L2 全文をそのまま L1 に（情報欠損ゼロ）
-  return { summary: l2Text, fromFallback: true, source: 'raw_l2', haikuReason: reason };
-}
-
 function summarizeWithCodexCli(l2Text, { projectPath, env, ratio }) {
   if (!projectPath) {
     const err = new Error('Codex CLI summarizer requires projectPath');
@@ -168,7 +115,7 @@ function summarizeWithCodexCli(l2Text, { projectPath, env, ratio }) {
     throw err;
   }
 
-  if (env[CODEX_SUMMARIZER_GUARD_ENV] === '1') {
+  if (inL1Summarizer(env)) {
     const err = new Error('Codex CLI summarizer recursion guard');
     err.source = 'codex-cli';
     err.reason = 'recursion_guard';
@@ -177,7 +124,8 @@ function summarizeWithCodexCli(l2Text, { projectPath, env, ratio }) {
 
   const command = env.THROUGHLINE_CODEX_CLI_BIN?.trim() || 'codex';
   const prompt = buildCodexPrompt(l2Text, ratio);
-  const childEnv = { ...env, [CODEX_SUMMARIZER_GUARD_ENV]: '1' };
+  const childEnv = l1SummarizerEnv(env);
+  const { model, effort } = resolveL1Backend('codex', env);
   // モデル・effort は明示指定する。--ignore-user-config は isolation のために
   // 必要だが、これにより ~/.codex/config.toml のモデル選択も読まれないため、
   // 明示しないと CLI 内蔵デフォルトで走ってしまう (ADR 0015 で実測確認)。
@@ -192,9 +140,9 @@ function summarizeWithCodexCli(l2Text, { projectPath, env, ratio }) {
       '--sandbox',
       'read-only',
       '-m',
-      resolveL1CodexModel(env),
+      model,
       '-c',
-      `model_reasoning_effort=${resolveL1CodexEffort(env)}`,
+      `model_reasoning_effort=${effort}`,
       '-C',
       projectPath,
       prompt,
@@ -202,7 +150,7 @@ function summarizeWithCodexCli(l2Text, { projectPath, env, ratio }) {
     {
       input: l2Text,
       encoding: 'utf8',
-      timeout: CODEX_CLI_TIMEOUT_MS,
+      timeout: CLI_TIMEOUT_MS,
       env: childEnv,
       cwd: projectPath,
     },
@@ -213,6 +161,7 @@ function summarizeWithCodexCli(l2Text, { projectPath, env, ratio }) {
     err.source = 'codex-cli';
     err.reason = 'codex_cli_failed';
     err.exitCode = result.status;
+    err.spawnCode = result.error?.code;
     err.stderr = compactSubprocessStderr(result.stderr);
     throw err;
   }
@@ -229,69 +178,108 @@ function summarizeWithCodexCli(l2Text, { projectPath, env, ratio }) {
   return { summary, fromFallback: false, source: 'codex-cli' };
 }
 
-/**
- * claude-primary 用: Codex CLI 要約を試み、失敗は throw せず理由付きで返す。
- * codex-primary の explicit error 契約 (summarizeWithCodexCli) はそのまま使い、
- * ここでは「次の backend へ進む」ための宣言済み fallback として理由を保存する。
- */
-function tryCodexCliSummary(l2Text, { projectPath, env, ratio }) {
-  try {
-    const result = summarizeWithCodexCli(l2Text, { projectPath, env, ratio });
-    return { summary: result.summary, reason: 'codex_cli_ok' };
-  } catch (err) {
-    return {
-      summary: null,
-      reason: err?.reason ? `codex_cli_${err.reason}` : 'codex_cli_failed',
-    };
+/** codex 以外の host の起動。prompt と本文の渡し方は host ごと（ADR 0084）。 */
+function hostInvocation(host, l2Text, { env, ratio }) {
+  const { model, effort } = resolveL1Backend(host, env);
+  const prompt = buildPrompt(l2Text, ratio);
+  const combined = `${prompt}\n\n${l2Text}`;
+  const bin = (name, fallback) => env[name]?.trim() || fallback;
+  if (host === 'claude') {
+    // --tools は可変長なので、後ろに flag を置く。
+    return { source: 'haiku', commands: [bin('THROUGHLINE_CLAUDE_CLI_BIN', 'claude')], input: l2Text,
+      args: ['-p', '--model', model, '--effort', effort, '--tools', '', '--strict-mcp-config', prompt],
+      timeout: CLAUDE_TIMEOUT_MS, retries: CLAUDE_MAX_RETRIES };
   }
+  if (host === 'grok') {
+    const promptFile = join(L1_WORKDIR, `prompt-${randomUUID()}.txt`);
+    writeFileSync(promptFile, combined, { mode: 0o600, flag: 'wx' });
+    return { source: 'grok-cli', commands: [bin('THROUGHLINE_GROK_CLI_BIN', 'grok')],
+      args: ['--prompt-file', promptFile, '--model', model, '--effort', effort, '--no-memory', '--no-subagents',
+        '--disable-web-search', '--tools', '', '--output-format', 'plain'],
+      cleanup: () => rmSync(promptFile, { force: true }) };
+  }
+  if (host === 'cursor') {
+    const explicit = env.THROUGHLINE_CURSOR_CLI_BIN?.trim();
+    return { source: 'cursor-cli',
+      commands: explicit ? [explicit] : ['cursor-agent', ...(process.platform === 'win32' ? [] : ['agent'])],
+      args: ['-p', '--trust', '--model', model, '--mode', 'ask', '--output-format', 'text', combined] };
+  }
+  // antigravity / gemini-web。モデル名が effort を含む時は --effort を付けない。
+  return { source: 'agy-cli', commands: [bin('THROUGHLINE_AGY_CLI_BIN', 'agy')],
+    args: ['--model', model, ...(/-(low|medium|high|xhigh|max)$/.test(model) ? [] : ['--effort', effort]),
+      '--disable-slash-commands', '--output-format', 'text',
+      '--settings', JSON.stringify({ trustedWorkspaces: [L1_WORKDIR] }), '-p', combined] };
 }
+
+function runHostCli(host, l2Text, options) {
+  const { source, commands, args, input, timeout = CLI_TIMEOUT_MS, retries = 0, cleanup } =
+    hostInvocation(host, l2Text, options);
+  let reason = 'spawn_error'; // bounded token, never prompt or L2 text
+  try {
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      let result;
+      for (const command of commands) {
+        result = spawnPortableSync(command, args, {
+          input: input ?? '', encoding: 'utf8', timeout, env: l1SummarizerEnv(options.env), cwd: L1_WORKDIR,
+        });
+        if (result.error?.code !== 'ENOENT') break;
+      }
+      const summary = result.status === 0 ? result.stdout?.trim() : '';
+      if (summary) return { summary, fromFallback: false, source };
+      reason = result.error?.code === 'ETIMEDOUT' || result.signal ? 'timeout'
+        : result.error?.code === 'ENOENT' ? 'not_found' : result.error ? 'spawn_error'
+          : result.status === 0 ? 'empty_output' : `exit_${result.status}`;
+      if (reason === 'not_found') break;
+    }
+  } finally {
+    cleanup?.();
+  }
+  return rawL2(host, l2Text, reason);
+}
+
+const rawL2 = (host, l2Text, reason, stderr) => ({
+  summary: l2Text, fromFallback: true, source: 'raw_l2', host, reason, ...(stderr ? { stderr } : {}),
+});
 
 /**
  * L2 本文を削減割合 (既定 1/5、THROUGHLINE_L1_RATIO で変更可) で要約する。
  * @param {string} l2Text ターンの会話本文（user+assistant を適当な形式で結合した文字列）
- * @param {{ projectPath?: string, env?: NodeJS.ProcessEnv, hostMode?: 'claude-primary' | 'codex-primary' | 'unknown' }} [options]
- * @returns {{ summary: string, fromFallback: boolean, source?: string, codexCliReason?: string }}
+ * @param {{ projectPath?: string, env?: NodeJS.ProcessEnv, host?: string, strict?: boolean,
+ *   hostMode?: 'claude-primary' | 'codex-primary' }} [options] strict は codex だけで、失敗を throw する
+ * @returns {{ summary: string, fromFallback: boolean, source: string, host?: string, reason?: string }}
  */
 export function summarizeToL1(
   l2Text,
-  { projectPath = null, env = process.env, hostMode = 'unknown' } = {},
+  { projectPath = null, env = process.env, host, strict, hostMode } = {},
 ) {
   if (!l2Text || !l2Text.trim()) {
     return { summary: '(no content)', fromFallback: true, source: 'empty' };
   }
 
   const ratio = resolveL1Ratio(env);
+  const target = host ?? HOST_MODES[hostMode];
 
-  if (hostMode === 'codex-primary') {
-    return summarizeWithCodexCli(l2Text, { projectPath, env, ratio });
-  }
-
-  if (hostMode !== 'claude-primary') {
-    const err = new Error('summarizeToL1 requires hostMode claude-primary or codex-primary');
+  if (!Object.hasOwn(L1_HOST_DEFAULTS, target ?? '')) {
+    const err = new Error('summarizeToL1 requires a known host or hostMode claude-primary / codex-primary');
     err.source = 'unknown';
     err.reason = 'unknown_host_mode';
     throw err;
   }
 
-  // 防御（念のため）: 自分自身が Haiku subprocess 内で呼ばれていたら再帰せず即フォールバック
-  if (env[RECURSION_GUARD_ENV] === '1') {
+  if (target === 'codex' && (strict ?? hostMode === 'codex-primary')) {
+    return summarizeWithCodexCli(l2Text, { projectPath, env, ratio });
+  }
+
+  // 自分自身が要約の子の中で呼ばれていたら、再帰せず L2 のまま返す。
+  if (inL1Summarizer(env)) {
     return { summary: l2Text, fromFallback: true, source: 'recursion_guard' };
   }
 
-  const prompt = buildPrompt(l2Text, ratio);
-  const codexCli = tryCodexCliSummary(l2Text, { projectPath, env, ratio });
-  if (codexCli.summary) {
-    return {
-      summary: codexCli.summary,
-      fromFallback: false,
-      source: 'codex-cli',
-      codexCliReason: codexCli.reason,
-    };
+  ensureWorkdir();
+  if (target !== 'codex') return runHostCli(target, l2Text, { env, ratio });
+  try {
+    return summarizeWithCodexCli(l2Text, { projectPath, env, ratio });
+  } catch (err) {
+    return rawL2(target, l2Text, err.spawnCode === 'ENOENT' ? 'not_found' : err.reason ?? 'codex_cli_failed', err.stderr);
   }
-
-  const haiku = summarizeWithHaiku(l2Text, prompt, env);
-  return {
-    ...haiku,
-    codexCliReason: codexCli.reason,
-  };
 }

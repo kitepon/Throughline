@@ -64,7 +64,7 @@ returns these turns together with the CLI turns of the same project, newest sess
 | `handoff-context --project` (latest / recent) | existing `cli/handoff-context` | Includes these turns (L2 only), ordered with CLI sessions by `updated_at` |
 | `latest-session`, `handoff-preview` | newest main session of any host | May return a `gemini-web:` session: intended, it is the project's newest work; L2 only |
 | `codex-resume`, `codex-handoff-start`, `codex-summarize`, the Codex smokes | `session_id LIKE 'codex:%'` | Unaffected |
-| `recall`, `detail`, `handoff-context --session` | explicit session or time | Return the L2 pair; there is no L1 or L3 to show |
+| `recall`, `detail`, `handoff-context --session` | explicit session or time | Return the L2 pair and any L1; there is no L3 to show |
 | Claude auto handoff, observer feed | Claude host check; completion receipts | Never a source: the host is not Claude and no receipt is written |
 | Claude `/clear` predecessor search | existing `session-start.findLatestClaudePredecessor` | `gemini-web:` is a non-Claude prefix in `hosts/identity`, so it is never merged into a Claude session |
 
@@ -102,5 +102,13 @@ a no-op. Nothing is retried or queued inside Throughline, and there is no in-mem
 
 ## Scope
 
-L2 only. No tool I/O (L3), no L1 summary, no observer completion receipt, no baton, no hooks.
+No tool I/O (L3), no observer completion receipt, no baton, no hooks. Past the 20-turn window the
+intake acknowledges first and starts a detached `l1-worker` (`agy`, [ADR 0084](../adr/0084-harness-parity-l1-l3.md)).
+
+| Worker state | Event | Next state |
+| --- | --- | --- |
+| no lock | intake with more than 20 turns | locked, one turn summarized (raw L2 on failure), lock removed |
+| locked, owner alive | another intake | the new worker exits; the next intake starts one again |
+| locked, owner dead or older than 120 s | intake | lock reclaimed |
+| start failed | — | logged (`L1_WORKER_START_FAILED`); intake stays successful |
 These sessions are always main sessions ([fork session isolation](fork-session-isolation.md)).

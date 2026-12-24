@@ -15,6 +15,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { exitInsideL1Summarizer, inL1Summarizer } from './l1-recursion-guard.mjs';
 import { dataRoot } from './storage-roots.mjs';
 
 // claude-auto-handoff.mjs と同じ置き場と形。速い道を保つために、ここでは import しない。
@@ -77,6 +78,7 @@ async function reportFailure(err) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (inL1Summarizer()) await exitInsideL1Summarizer();
   run().catch(async (err) => {
     await reportFailure(err);
     process.stderr.write(`[pre-tool-use] error: ${err.message}\n`);

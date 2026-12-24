@@ -66,6 +66,8 @@ export function parseCodexRolloutFile(
   let afterRollback = false;
   let pendingMessages = [];
   let pendingDetails = [];
+  // thinking / image / system は、ターンの区切りや番号を変えない。次に開くターンが受け取る。
+  let pendingAux = [];
   const toolNameByCallId = new Map();
   const usageTracker = createCodexUsageTracker(resume?.usageState ?? null);
   let boundary = null;
@@ -101,11 +103,15 @@ export function parseCodexRolloutFile(
   const isBuffer = typeof raw !== 'string';
   const canTrack = trackBoundaries;
   let lineEnd = resume ? resume.offset : 0;
+  let stringBytes = 0;
   for (let from = 0; from <= raw.length; ) {
     let to = isBuffer ? raw.indexOf(10, from) : raw.indexOf('\n', from);
     const terminated = to >= 0;
     if (!terminated) to = raw.length;
     const line = isBuffer ? raw.toString('utf8', from, to) : raw.slice(from, to);
+    // source_id に使う絶対 byte 位置。tail の読み直しと全体の読み直しで同じになる。
+    const lineStart = isBuffer ? (resume ? resume.offset : 0) + from : stringBytes;
+    if (!isBuffer) stringBytes += Buffer.byteLength(line) + 1;
     lineEnd = (resume ? resume.offset : 0) + to + 1;
     from = to + 1;
     if (!line.trim()) continue;
@@ -148,7 +154,12 @@ export function parseCodexRolloutFile(
       if (responseMessage?.role === 'developer') {
         stats.injectedDeveloperMessages++;
       }
-      const detail = responseItemToDetail(payload, row.timestamp, toolNameByCallId);
+      const sourceBase = typeof payload?.id === 'string' && payload.id ? payload.id : `off:${lineStart}`;
+      const detail = responseItemToDetail(payload, row.timestamp, toolNameByCallId, sourceBase);
+      const aux = responseItemToAuxDetails(payload, row.timestamp, sourceBase);
+      if (openTurn) openTurn.details.push(...aux);
+      else if (postRollbackTurn) postRollbackTurn.details.push(...aux);
+      else pendingAux.push(...aux);
       if (resume && detail?.kind === 'tool_output' && typeof payload.call_id === 'string' && !toolNameByCallId.has(payload.call_id)) {
         throw new CodexTailFallback('tool output for a call before the cursor');
       }
@@ -201,6 +212,8 @@ export function parseCodexRolloutFile(
         details: pendingDetails,
         syntheticNumber: `rollout-${stats.parsedRows}`,
       });
+      const turnAux = pendingAux;
+      pendingAux = [];
       if (pendingSplit.syntheticTurn) {
         activeTurns.push(pendingSplit.syntheticTurn);
         stats.syntheticContinuationTurns++;
@@ -208,7 +221,7 @@ export function parseCodexRolloutFile(
       const turn = {
         number: stats.taskStarted + 1,
         messages: pendingSplit.currentMessages,
-        details: pendingSplit.currentDetails,
+        details: [...turnAux, ...pendingSplit.currentDetails],
         completedAt: null,
       };
       pendingMessages = [];
@@ -226,7 +239,7 @@ export function parseCodexRolloutFile(
       if (openTurn) openTurn.completedAt = parseHostTimestamp(row.timestamp);
       openTurn = null;
       if (canTrack && terminated && pendingMessages.length === 0 && pendingDetails.length === 0 &&
-          !postRollbackTurn && !afterRollback) {
+          pendingAux.length === 0 && !postRollbackTurn && !afterRollback) {
         boundary = { offset: lineEnd, turns: activeTurns.length, taskStarted: stats.taskStarted, usageState: usageTracker.state() };
       }
       continue;
@@ -252,6 +265,7 @@ export function parseCodexRolloutFile(
       }
       pendingMessages = [];
       pendingDetails = [];
+      pendingAux = [];
       afterRollback = true;
       continue;
     }
@@ -316,7 +330,7 @@ export function parseCodexRolloutFile(
     activeTurns.push({
       number: `rollout-${stats.parsedRows}`,
       messages: pendingMessages,
-      details: pendingDetails,
+      details: [...pendingAux, ...pendingDetails],
       completedAt: null,
     });
   }
@@ -442,7 +456,39 @@ function compactedPayloadToUserMessages(payload, timestamp) {
     .filter((message) => message.text.length > 0);
 }
 
-function responseItemToDetail(payload, timestamp, toolNameByCallId) {
+/** 道具の入出力以外の L3。これだけのターンは番号を持たない。 */
+export const CODEX_AUX_DETAIL_KINDS = new Set(['thinking', 'image', 'system']);
+
+const IMAGE_CONTENT_TYPES = new Set(['input_image', 'output_image', 'image']);
+const EXCLUDED_SYSTEM_PREFIXES = ['# AGENTS.md instructions', '<hook_prompt', '## Throughline:'];
+
+function responseItemToAuxDetails(payload, timestamp, sourceBase) {
+  const record = (kind, toolName, sourceId, text) => ({
+    time: timestamp ?? null, kind, tool_name: toolName, source_id: sourceId, input_text: null, output_text: text,
+  });
+  if (payload?.type === 'reasoning') {
+    // encrypted_content は読まない。平文の summary / content だけ。
+    const text = [payload.summary, payload.content]
+      .flatMap((parts) => (Array.isArray(parts) ? parts : []))
+      .map((part) => (typeof part?.text === 'string' ? part.text : ''))
+      .filter(Boolean)
+      .join('\n');
+    return text ? [record('thinking', 'thinking', `${sourceBase}:thinking`, text)] : [];
+  }
+  if (payload?.type !== 'message') return [];
+  const out = (Array.isArray(payload.content) ? payload.content : []).flatMap((item, index) =>
+    IMAGE_CONTENT_TYPES.has(item?.type) ? [record('image', 'image', `${sourceBase}:image:${index}`, '[image]')] : []);
+  if (payload.role === 'developer' || payload.role === 'system') {
+    const text = messageContentToText(payload.content);
+    const head = text.trimStart();
+    if (head && !EXCLUDED_SYSTEM_PREFIXES.some((prefix) => head.startsWith(prefix))) {
+      out.push(record('system', payload.role, `${sourceBase}:system`, text));
+    }
+  }
+  return out;
+}
+
+function responseItemToDetail(payload, timestamp, toolNameByCallId, sourceBase) {
   if (['function_call', 'custom_tool_call'].includes(payload?.type)) {
     const callId = typeof payload.call_id === 'string' ? payload.call_id : null;
     const toolName = [payload.namespace, payload.name].filter((v) => typeof v === 'string' && v).join('.');
@@ -452,7 +498,7 @@ function responseItemToDetail(payload, timestamp, toolNameByCallId) {
       time: timestamp ?? null,
       kind: 'tool_input',
       tool_name: name,
-      source_id: callId,
+      source_id: callId ?? sourceBase,
       input_text: stringifyToolArguments(payload.type === 'custom_tool_call' ? payload.input : payload.arguments),
       output_text: null,
     };
@@ -464,7 +510,7 @@ function responseItemToDetail(payload, timestamp, toolNameByCallId) {
       time: timestamp ?? null,
       kind: 'tool_output',
       tool_name: callId ? (toolNameByCallId.get(callId) ?? payload.type.replace(/_output$/, '')) : payload.type.replace(/_output$/, ''),
-      source_id: callId ? `${callId}:output` : null,
+      source_id: callId ? `${callId}:output` : `${sourceBase}:output`,
       input_text: null,
       output_text: typeof payload.output === 'string' ? payload.output : JSON.stringify(payload.output ?? null),
     };

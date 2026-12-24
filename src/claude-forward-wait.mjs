@@ -20,6 +20,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { exitInsideL1Summarizer, inL1Summarizer } from './l1-recursion-guard.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { dataRoot } from './storage-roots.mjs';
 
@@ -137,6 +138,7 @@ async function reportFailure(err) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (inL1Summarizer()) await exitInsideL1Summarizer();
   run().catch(async (err) => {
     await reportFailure(err);
     process.stderr.write(`[claude-forward-wait] error: ${err.message}\n`);

@@ -50,7 +50,7 @@ flowchart TD
 | [latest-session](../../src/cli/latest-session.mjs):findLatestSession/parseArgs/run | 同projectの更新時刻最新IDをread-onlyで返す | 本文を持つ会話を選ぶhandoff-contextとは異なる意味。該当なしはempty、読取失敗exit1を混同しない |
 | [handoff-preview](../../src/cli/handoff-preview.mjs):run / [codex-resume](../../src/cli/codex-resume.mjs):run | getDb→record→既存Codex renderer。Codexはmemo stdin/3formatと制限引数を持つ | JSON/textを生成しただけで配送しない。format/旧引数/export/default session選択は各CLIで独立。manual起動/trimの下流は[手動詳細](current-manual-continuation.md) |
 | [recall](../../src/cli/recall.mjs):parseRecallArgs/runRecall/renderRecallL1/renderRecallL2/run | 明示session/before、L2 last、L1 skip/lastでread-only取得。L1未要約を明記、L3は参照suffix。行頭と範囲はYYYY-MM-DDTHH:MM:SS(detailにそのまま渡せる、ADR0078) | DB未存在/引数/接続/queryは明示失敗、finally close。注入時の境界を固定するため、追記後も同じ範囲を読む |
-| [sc-detail](../../src/sc-detail.mjs):parseDetailArg/detailRangeOn/run | 明示日時又は最近該当日の同project本文→対応turnのL3をbatch読取。getDb経由、範囲とkind別text表示 | 同時刻の複数turnを保持。Thinkingはdetailでは表示されない（既知kindのためlegacy表示にも振り分けられない） |
+| [sc-detail](../../src/sc-detail.mjs):parseDetailArg/detailRangeOn/run | 明示日時又は最近該当日の同project本文→対応turnのL3をbatch読取。getDb経由、範囲とkind別text表示 | 同時刻の複数turnを保持。Thinkingはdetailでは表示されない（既知kindのためlegacy表示にも振り分けられない。ADR 0084でも現行契約のまま） |
 
 同期rendererとread-only queryに公開AbortSignalは無い。文脈生成失敗はcallerへ戻り、出力後の取消・reader消失で新しい消費位置を製品が保存する経路も無い。DB handleはread-onlyラッパのfinallyでcloseするが、強制終了時のcleanup実行は保証しない。`handoff-record`の空/部分fallbackと外側の明示失敗は別の挙動である。
 

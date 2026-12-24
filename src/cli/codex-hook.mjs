@@ -209,6 +209,8 @@ async function captureCodexHookSession({
         projectPath: captured.projectPath ?? projectPath,
         max: 1,
         env,
+        // Stop は要約の失敗で hook を落とさず、L2 全文を残す（ADR 0084）。
+        strict: false,
       })
     : null;
 
@@ -431,11 +433,17 @@ export async function run(argv = []) {
         payload,
         env: process.env,
       });
-      // backend が要約を返した。失敗の後なら、復帰を確認できた（ADR 0041）。失敗の記録が無い時は、ファイルの有無を見るだけ。
-      if (result.summarized?.summarized?.some((turn) => turn.source === 'codex-cli')) {
+      // backend が要約を返せば、失敗の後の復帰を確認できる。raw L2 に落ちた時は失敗を記録する（ADR 0041・0084）。
+      const sources = result.summarized?.summarized?.map((turn) => turn.source) ?? [];
+      if (sources.includes('codex-cli')) {
         const { noteL1BackendSuccess } = await import('../l1-backend-recovery.mjs');
         if (noteL1BackendSuccess().reported) {
           resolveRecoveredRuntimeErrorBestEffort('L1_SUMMARIZER_BACKEND_UNRECOVERED', { env: process.env });
+        }
+      } else if (sources.includes('raw_l2')) {
+        const { noteL1BackendFailure } = await import('../l1-backend-recovery.mjs');
+        if (noteL1BackendFailure().unrecovered) {
+          recordRuntimeErrorBestEffort('L1_SUMMARIZER_BACKEND_UNRECOVERED', { env: process.env });
         }
       }
     }

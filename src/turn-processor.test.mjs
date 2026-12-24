@@ -583,6 +583,6 @@ test('logL1RawFallback records why L1 fell back to raw L2 and stays silent for a
   const calls = [];
   const log = (code, error) => calls.push([code, error.message]);
   assert.equal(logL1RawFallback({ source: 'haiku', fromFallback: false }, log), false);
-  assert.equal(logL1RawFallback({ source: 'raw_l2', fromFallback: true, codexCliReason: 'codex_cli_failed', haikuReason: 'exit_1' }, log), true);
-  assert.deepEqual(calls, [['L1_SUMMARIZER_RAW_L2', 'L1 summary kept as raw L2 (codex_cli: codex_cli_failed; haiku: exit_1)']]);
+  assert.equal(logL1RawFallback({ source: 'raw_l2', fromFallback: true, host: 'claude', reason: 'exit_1' }, log), true);
+  assert.deepEqual(calls, [['L1_SUMMARIZER_RAW_L2', 'L1 summary kept as raw L2 (claude: exit_1)']]);
 });

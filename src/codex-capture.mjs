@@ -1,4 +1,4 @@
-import { CodexTailFallback, parseCodexRolloutFile } from './codex-rollout-memory.mjs';
+import { CODEX_AUX_DETAIL_KINDS, CodexTailFallback, parseCodexRolloutFile } from './codex-rollout-memory.mjs';
 import { bumpWriteSeq, deleteCursor, readCursorRow, readValidCursor, writeCursor } from './codex-capture-cursor.mjs';
 import { readCodexHandoffState } from './hosts/codex-handoff-state.mjs';
 import { sameProjectPath } from './project-path.mjs';
@@ -204,7 +204,12 @@ function saveCursor(db, { sessionId, candidate, parsed, cursor, base, rows, want
 }
 
 function isEmptyTurn(turn) {
-  return groupMessagesByRole(turn.messages ?? []).length === 0 && (turn.details ?? []).length === 0;
+  return groupMessagesByRole(turn.messages ?? []).length === 0 && !hasToolDetail(turn.details ?? []);
+}
+
+/** thinking / image / system だけのターンは番号を持たない（道具か発言があるターンだけを数える）。 */
+function hasToolDetail(details) {
+  return details.some((detail) => !CODEX_AUX_DETAIL_KINDS.has(detail?.kind));
 }
 
 /**
@@ -341,7 +346,7 @@ export function buildBodyRowsFromActiveTurns(activeTurns, { sessionId, now = Dat
   for (const turn of activeTurns ?? []) {
     const grouped = groupMessagesByRole(turn.messages ?? []);
     const details = turn.details ?? [];
-    if (grouped.length === 0 && details.length === 0) continue;
+    if (grouped.length === 0 && !hasToolDetail(details)) continue;
 
     turnNumber++;
     const createdAt = pickTurnCreatedAt(turn.messages ?? [], now);
@@ -370,7 +375,7 @@ export function buildDetailRowsFromActiveTurns(activeTurns, { sessionId, now = D
   for (const turn of activeTurns ?? []) {
     const grouped = groupMessagesByRole(turn.messages ?? []);
     const details = turn.details ?? [];
-    if (grouped.length === 0 && details.length === 0) continue;
+    if (grouped.length === 0 && !hasToolDetail(details)) continue;
 
     turnNumber++;
     for (const detail of details) {

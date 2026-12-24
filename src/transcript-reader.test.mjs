@@ -350,7 +350,7 @@ test('extractDetailBlocks: 同 entry 内で thinking + tool_use + image が混�
   assert.equal(thinkings[1].output_text, 'second thought');
 });
 
-test('extractDetailBlocks: thinking エントリに uuid が無くても source_id=null で通過する', () => {
+test('extractDetailBlocks: thinking エントリに uuid が無くても、読み直して同じになる source_id が付く', () => {
   const entries = [
     userEntry('prompt'),
     {
@@ -368,7 +368,8 @@ test('extractDetailBlocks: thinking エントリに uuid が無くても source_
   const details = extractDetailBlocks(entries);
   const thinking = details.find((d) => d.kind === DETAIL_KIND.THINKING);
   assert.ok(thinking);
-  assert.equal(thinking.source_id, null);
+  assert.equal(typeof thinking.source_id, 'string');
+  assert.equal(extractDetailBlocks(structuredClone(entries))[0].source_id, thinking.source_id);
   assert.equal(thinking.output_text, 'thought without uuid');
 });
 
@@ -545,7 +546,9 @@ test('sliceInFlightTurnEntries: 最後の user 本文から末尾まで。最後
   assert.equal(slice.length, 5);
   assert.equal(slice[0].message.content[0].text, '今の依頼');
   assert.equal(sliceCurrentTurnEntries(entries).length, 2, '完了したターン用の切り出しは、最後の発言で終わる');
-  assert.deepEqual(extractDetailBlocks(slice).map((d) => d.source_id), ['t1', 't1:result', null]);
+  const ids = extractDetailBlocks(slice).map((d) => d.source_id);
+  assert.deepEqual(ids.slice(0, 2), ['t1', 't1:result']);
+  assert.match(ids[2], /^tl:-:system:/);
 
   // 圧縮の要約行はターンの始まりにしない
   const summary = { type: 'user', isCompactSummary: true, message: { role: 'user', content: '要約…' } };

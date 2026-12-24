@@ -3,8 +3,9 @@ import { isCodexSessionId } from '../hosts/identity.mjs';
 import {
   L2_WINDOW,
   countDistinctBodyTurns,
+  logL1RawFallback,
   pickOldestUnsummarizedTurn,
-} from '../turn-processor.mjs';
+} from '../l1-step.mjs';
 import { summarizeToL1 } from '../haiku-summarizer.mjs';
 import { sameProjectPath } from '../project-path.mjs';
 import { mainSessionFilter } from '../session-kind.mjs';
@@ -95,7 +96,7 @@ function insertSkeleton(db, { sessionId, originSessionId, turnNumber, summary, c
   return result.changes > 0;
 }
 
-export function summarizeCodexSession(db, { sessionId, projectPath, max, env = process.env }) {
+export function summarizeCodexSession(db, { sessionId, projectPath, max, env = process.env, strict = true }) {
   if (!isCodexSessionId(sessionId)) {
     throw new Error('codex-summarize requires a codex:<thread-id> session');
   }
@@ -124,9 +125,11 @@ export function summarizeCodexSession(db, { sessionId, projectPath, max, env = p
     const l2Text = buildL2ForSummary(rows);
     const result = summarizeToL1(l2Text, {
       projectPath,
-      hostMode: 'codex-primary',
+      host: 'codex',
+      strict,
       env,
     });
+    logL1RawFallback(result);
     const inserted = insertSkeleton(db, {
       sessionId,
       originSessionId: oldest.origin_session_id,

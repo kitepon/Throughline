@@ -262,7 +262,7 @@ flowchart LR
 
 | 層 | 名称 | 保存先 | 内容 | ターンあたりコスト |
 | --- | --- | --- | --- | --- |
-| **L1** | スケルトン | `recall --l1` でオンデマンド pull | ターンの一行要約（既定 backend は Codex CLI `gpt-5.6-luna`、fallback は ADR 0015 参照） | 約 10 トークン |
+| **L1** | スケルトン | `recall --l1` でオンデマンド pull | ターンの一行要約（使っているhostのCLIの最下位モデル。ADR 0084） | 約 10 トークン |
 | **L2** | ボディ | 予算内は注入、残りは `recall --l2` | ユーザー本文 + アシスタント返答そのまま | 自然なフルサイズ |
 | **L3** | ディテール | SQLite のみ | ツール I/O、システムメッセージ、画像、**拡張思考** (オンデマンド) | 重い、退避済 |
 
@@ -286,18 +286,12 @@ Throughline は SQLite からコンテキストを再構築し、プレーンテ
 L1 要約は遅延実行で、20 ターン未満で終わるセッションでは外部要約器を呼ばず、
 短いタスクの要約コストはゼロです。要約は **削減割合**（既定 1/5、
 `THROUGHLINE_L1_RATIO` で変更可。不正値は明示エラー）を目標にします。
-Claude-primary 経路のbackend順は **Codex CLI**（既定 `gpt-5.6-luna`@`low`、実測評価で選定 — ADR 0015。
-`THROUGHLINE_L1_MODEL` / `THROUGHLINE_L1_EFFORT` で変更可）→ **Claude Haiku 4.5**
-（`claude -p` サブプロセス、Claude Max のログイン認証流用）→ 両方失敗した時は
-L2全文をL1へ保存します。APIキーは不要です。結果には採用元とCodex CLIの結果を残します。
-Codex-primaryではCodex CLIだけを使い、失敗は明示エラーにします。
+要約は会話したhost自身のCLIを最下位モデル・effort `low`で呼びます（[ADR 0084](docs/adr/0084-harness-parity-l1-l3.md)）:
+`claude` `haiku`、`codex` `gpt-6-luna`、`grok` `grok-4.7`、`cursor-agent` `composer-2.5`、`agy` `gemini-helium-low`。
+`THROUGHLINE_L1_MODEL_<HOST>` / `THROUGHLINE_L1_EFFORT_<HOST>`（全体は`_<HOST>`なし）で変えられます。
+失敗した時はL2全文をL1へ保存します。APIキーは不要です。明示の`codex-summarize`は失敗をエラーにします。
 
 3 層 (L1/L2/L3) の書き込みパスは schema v5 から動作しています。
-`/sc-detail HH:MM:SS` はユーザー / アシスタント本文 (L2) と、そのターンで
-L3 に保存された `kind` 別 (ツール入力 / ツール出力 / hook 出力) を返します。
-
----
-
 ## 引き継ぎ: `/tl` はbaton、VS Code `/clear` は `source='clear'`
 
 引き継ぎは2経路です。`/tl` のbatonは前任をsession idで確定指名します。
@@ -404,7 +398,7 @@ slash command / transcript / baton / resume behavior を置き換えるもので
 adapter / projection として追加されます。
 
 現時点で core Throughline が外部モデルを呼ぶのは L2→L1 要約だけです。
-Claude-primaryのbackend順はCodex CLI（既定`gpt-5.6-luna`）→ Claude Haiku → 両方失敗時のL2全文です（ADR 0015）。Codex-primaryはCodex CLIだけを使い、失敗を明示します。
+要約は会話したhost自身のCLIを使い、失敗した時はL2全文を残します（ADR 0084）。
 
 Codex 側 trim (= same-thread context trim) は、診断・実験として明示した場合だけ
 `throughline trim --execute --host codex` で発火します。bare `$throughline` は
@@ -625,8 +619,7 @@ pendingを先行readして同巡checkから除外し、read全page/回答append/
 
 - **Node.js 22.13 以上** (組み込み `node:sqlite` モジュール使用、ネイティブビルド不要)
 - **Claude Code** (`SessionStart`, `Stop`, `UserPromptSubmit` hooks 対応版)
-- **Codex CLI ログイン**（既定の L1 要約 backend、`gpt-5.6-luna`）または
-  **Claude Max サブスクリプション**（`claude -p` 経由の Haiku fallback）— どちらも API キー不要
+- L1要約には、使っているhostのCLIのログインが必要（無い時はL2全文を残す）。APIキーは不要
 - 対応 OS: **Windows / macOS / Linux**
 - Windowsでnpm版Codexを起動する場合は **PowerShell 7**（`pwsh.exe`）がPATHに必要。
 
