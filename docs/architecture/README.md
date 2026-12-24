@@ -13,6 +13,7 @@ Throughlineは、5つのhost（Claude Code、Codex、Grok、Cursor、Antigravity
 - [Antigravity capture](antigravity-capture.md): Antigravity CLIの記録、`/tl`と新会話への注入、読取専用の引継ぎ。
 - [remote intake](remote-ingest.md): remote Claude seatの独立store。
 - [fork session isolation](fork-session-isolation.md): 読取専用forkの除外規則。
+- [turn intake](turn-ingest.md): hookを持たないhost（BellTeamのgemini-web）が完了ターンを渡す `turn-ingest`。
 - 設計の索引は[docs/00_overview.md](../00_overview.md)、記録/復元の図は[README](../../README.md#three-layer-memory-model)、Codex継続は[docs/05](../05_codex_first_roadmap.md)。
 
 ## 対応host
