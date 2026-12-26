@@ -10,6 +10,13 @@ shipped to npm but were not individually tagged on GitHub.
 
 ## [Unreleased]
 
+## [0.27.1] - 2026-12-26
+
+### Fixed
+
+- Live hooks no longer run cursor table and index DDL on every Codex capture; schema v14 creates them once. On a large shared DB the DDL held the write lock long enough for another host's hook to fail with `SQLITE_BUSY`.
+- The Antigravity Stop hook skips turns that are already stored instead of re-inserting the whole conversation.
+
 ## [0.27.0] - 2026-12-25
 
 ### Changed
@@ -3131,7 +3138,8 @@ two attempts, instrument first instead of patching again.
 
 ---
 
-[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.27.0...HEAD
+[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.27.1...HEAD
+[0.27.1]: https://github.com/kitepon/Throughline/compare/v0.27.0...v0.27.1
 [0.27.0]: https://github.com/kitepon/Throughline/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/kitepon/Throughline/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/kitepon/Throughline/compare/v0.24.3...v0.25.0

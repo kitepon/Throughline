@@ -171,8 +171,12 @@ export function captureAntigravityStop(payload, { env = process.env } = {}) {
         (session_id, origin_session_id, turn_number, role, text, token_count, created_at, turn_start)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(session_id, origin_session_id, turn_number, role) DO NOTHING`);
+    // Skip turns already stored as a pair: a no-op insert still costs write-lock time and advances sqlite_sequence.
+    const captured = new Set(db.prepare(`SELECT turn_number FROM bodies WHERE session_id = ? AND origin_session_id = ?
+      GROUP BY turn_number HAVING COUNT(*) >= 2`).all(target, sessionId).map((row) => row.turn_number));
     const inserted = new Set();
     for (const turn of turns) {
+      if (captured.has(turn.number)) continue;
       const user = insert.run(target, sessionId, turn.number, 'user', turn.prompt, Math.round(turn.prompt.length / 4),
         turn.userAt, TURN_START_PROMPT);
       insert.run(target, sessionId, turn.number, 'assistant', turn.answer, Math.round(turn.answer.length / 4),

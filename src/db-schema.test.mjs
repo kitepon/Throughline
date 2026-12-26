@@ -5,6 +5,32 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+test('v13→v14 migrationはcursor表とindexを作り、既にあっても通る', async () => {
+  await withIsolatedDb(async (db) => {
+    const { migrateDefaultDb } = await import(`./db.mjs?migrate=${Date.now()}-${Math.random()}`);
+    const check = () => {
+      assert.equal(db.prepare('PRAGMA user_version').get().user_version, 14);
+      assert.ok(columnNames(db, 'codex_capture_cursor').includes('write_seq'));
+      for (const name of ['idx_bodies_session_id', 'idx_details_session_id']) assert.ok(indexNames(db).includes(name), name);
+    };
+    db.exec('DROP TABLE codex_capture_cursor; DROP INDEX idx_bodies_session_id; DROP INDEX idx_details_session_id; PRAGMA user_version = 13');
+    assert.equal(migrateDefaultDb().status, 'migrated');
+    check();
+    db.exec('PRAGMA user_version = 13');
+    assert.equal(migrateDefaultDb().status, 'migrated');
+    check();
+  });
+});
+
+test('readCursorRow / deleteCursorはDDLを実行しない', async () => {
+  const { readCursorRow, deleteCursor } = await import('./codex-capture-cursor.mjs');
+  await withIsolatedDb((db) => {
+    const guarded = { prepare: (sql) => db.prepare(sql), exec: (sql) => assert.fail(`unexpected exec: ${sql}`) };
+    assert.equal(readCursorRow(guarded, 'none'), null);
+    deleteCursor(guarded, 'none');
+  });
+});
+
 async function withIsolatedDb(testFn) {
   const home = mkdtempSync(join(tmpdir(), 'tl-db-schema-'));
   const originalHome = process.env.HOME;
@@ -39,10 +65,10 @@ function indexNames(db) {
     .map((row) => row.name);
 }
 
-test('schema v13は既存の記憶と自動継続の状態を保持する', async () => {
+test('schema v14は既存の記憶と自動継続の状態を保持する', async () => {
   await withIsolatedDb((db) => {
     const version = db.prepare('PRAGMA user_version').get();
-    assert.equal(version.user_version, 13);
+    assert.equal(version.user_version, 14);
 
     assert.deepEqual(columnNames(db, 'sessions'), [
       'session_id',

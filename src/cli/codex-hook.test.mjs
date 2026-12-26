@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
+import { createCaptureCursorSchema } from '../db.mjs';
 
 import {
   codexHookFailureCode,
@@ -58,6 +59,7 @@ function makeDb() {
       source_id TEXT
     );
   `);
+  createCaptureCursorSchema(db);
   return db;
 }
 
