@@ -1206,8 +1206,9 @@ and [ownership/cancellation contract](docs/architecture/observer-check.md) descr
 this implementation. Confirmation values are independent of observer-read cursors.
 Each Codex rollout's check summary (hashes and timestamps only, no bodies) is kept in
 `<app-state>/observer-check-rollouts.json` and reused while the rollout's path,
-thread id, file stat and the Throughline version are unchanged, so a repeated check
-re-parses only changed rollouts. The file is derived data and is rebuilt if missing,
+thread id, file stat and the Throughline version are unchanged. An appended rollout
+is parsed only past its last completed turn, so a rollout that is still being written
+is checked as of the size seen at discovery instead of failing. The file is derived data and is rebuilt if missing,
 unreadable or from another version.
 
 Requests use `throughline.observer_check_request.v1` and contain 1..256 ordered

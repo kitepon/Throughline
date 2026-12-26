@@ -55,10 +55,11 @@ export class CodexTailFallback extends Error {}
  * resume = { offset, taskStarted, usageState } parses only bytes [offset, end) from the parser state of a quiescent
  * boundary (no open turn, nothing pending, not after a rollback). The result then holds the turns after that boundary
  * and is marked tailOnly. trackBoundaries adds `boundary`: the last quiescent boundary of this parse, if any.
+ * fd / maxBytes read [offset, maxBytes) of an already open file; shortRead marks a file that ended before maxBytes.
  */
 export function parseCodexRolloutFile(
   path,
-  { includeRestoreIndex = false, includeInFlightTurn = true, resume = null, trackBoundaries = false } = {},
+  { includeRestoreIndex = false, includeInFlightTurn = true, resume = null, trackBoundaries = false, fd = null, maxBytes = null } = {},
 ) {
   const activeTurns = [];
   let openTurn = null;
@@ -77,6 +78,8 @@ export function parseCodexRolloutFile(
   const stats = {
     parsedRows: 0,
     corruptRows: 0,
+    terminatedCorruptRows: 0,
+    trailingFragmentCorrupt: false,
     compactedRows: 0,
     compactedReplacementUserMessages: 0,
     taskStarted: 0,
@@ -99,7 +102,8 @@ export function parseCodexRolloutFile(
 
   // Boundaries are byte offsets, so a capture reads a Buffer and decodes per line; U+FFFD in the text is an ordinary
   // character there. Callers that track nothing keep the plain string read.
-  const raw = resume ? readTail(path, resume.offset) : trackBoundaries ? readFileSync(path) : readFileSync(path, 'utf8');
+  const range = resume || fd !== null || maxBytes !== null ? readRange(path, fd, resume?.offset ?? 0, maxBytes) : null;
+  const raw = range ? range.buffer : trackBoundaries ? readFileSync(path) : readFileSync(path, 'utf8');
   const isBuffer = typeof raw !== 'string';
   const canTrack = trackBoundaries;
   let lineEnd = resume ? resume.offset : 0;
@@ -121,6 +125,8 @@ export function parseCodexRolloutFile(
       stats.parsedRows++;
     } catch {
       stats.corruptRows++;
+      if (terminated) stats.terminatedCorruptRows++;
+      else stats.trailingFragmentCorrupt = true;
       continue;
     }
     usageTracker.accept(row);
@@ -267,6 +273,7 @@ export function parseCodexRolloutFile(
       pendingDetails = [];
       pendingAux = [];
       afterRollback = true;
+      boundary = null; // the turns it covered may have just been removed
       continue;
     }
 
@@ -347,6 +354,7 @@ export function parseCodexRolloutFile(
     activeTurns,
     latestUsage: usageTracker.latest,
     tailOnly: resume ? true : null,
+    shortRead: range?.shortRead ? true : null,
     boundary,
     entries: activeTurns.flatMap((turn) =>
       turn.messages.map((message) => ({
@@ -364,20 +372,20 @@ export function parseCodexRolloutFile(
   });
 }
 
-function readTail(path, offset) {
-  const fd = openSync(path, 'r');
+function readRange(path, openFd, offset, maxBytes) {
+  const fd = openFd ?? openSync(path, 'r');
   try {
-    const size = fstatSync(fd).size;
-    const buffer = Buffer.allocUnsafe(Math.max(0, size - offset));
+    const end = maxBytes ?? fstatSync(fd).size;
+    const buffer = Buffer.allocUnsafe(Math.max(0, end - offset));
     let read = 0;
     while (read < buffer.length) {
       const n = readSync(fd, buffer, read, buffer.length - read, offset + read);
       if (n === 0) break;
       read += n;
     }
-    return buffer.subarray(0, read);
+    return { buffer: buffer.subarray(0, read), shortRead: read < buffer.length };
   } finally {
-    closeSync(fd);
+    if (openFd === null) closeSync(fd);
   }
 }
 

@@ -182,6 +182,22 @@ function writeRollout(home, { day, started, id, cwd }) {
   return path;
 }
 
+test('listCodexThreadCandidates: the lossless rollout stat is opt-in and never a BigInt', () => {
+  const home = mkdtempSync(join(tmpdir(), 'tl-codex-home-'));
+  const project = mkdtempSync(join(tmpdir(), 'tl-codex-project-'));
+  try {
+    writeRollout(home, { day: '06', started: '2026-05-06T09-40-50', id: '019dfaba-f87e-7f41-a144-d5ca7c6dd7f9', cwd: project });
+    const [plain] = listCodexThreadCandidates({ codexHome: home, projectPath: project });
+    assert.equal('rolloutStat' in plain, false);
+    const [withStat] = listCodexThreadCandidates({ codexHome: home, projectPath: project, includeRolloutStat: true });
+    assert.equal(withStat.rolloutStat.length, 5);
+    assert.doesNotThrow(() => JSON.stringify(withStat));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
 test('listCodexThreadCandidates: sessionMetaCache reuses a rollout cwd by dev/ino and drops rollouts that are gone', () => {
   const home = mkdtempSync(join(tmpdir(), 'tl-codex-home-'));
   const project = mkdtempSync(join(tmpdir(), 'tl-codex-project-'));

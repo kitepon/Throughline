@@ -20,6 +20,7 @@ export function listCodexThreadCandidates({
   allProjects = false,
   limit = 10,
   sessionMetaCache,
+  includeRolloutStat = false, // adds rolloutStat (see rolloutStatOf)
 } = {}) {
   if (!Number.isInteger(limit) || limit < 1) {
     throw new Error('limit must be an integer >= 1');
@@ -49,6 +50,7 @@ export function listCodexThreadCandidates({
         cliVersion: meta?.cli_version ?? null,
         matchesProject,
         mtimeMs: rollout.mtimeMs,
+        ...(includeRolloutStat ? { rolloutStat: rollout.rolloutStat } : {}),
       };
     })
     .filter((candidate) => allProjects || candidate.matchesProject)
@@ -175,6 +177,11 @@ export function readSessionIndex(codexHome = defaultCodexHome(), onlyThreadId = 
   return index;
 }
 
+/** Lossless [dev, ino, size, mtimeNs, ctimeNs] of a `{ bigint: true }` stat (NTFS file ids exceed 2^53). */
+export function rolloutStatOf(stat) {
+  return [String(stat.dev), String(stat.ino), Number(stat.size), String(stat.mtimeNs), String(stat.ctimeNs)];
+}
+
 function findRolloutFiles(root) {
   if (!existsSync(root)) return [];
 
@@ -191,15 +198,17 @@ function findRolloutFiles(root) {
       if (!entry.isFile()) continue;
       const match = ROLLOUT_RE.exec(entry.name);
       if (!match) continue;
-      const stat = statSync(path);
+      const stat = statSync(path, { bigint: true });
       out.push({
         path,
         threadId: match[2],
         startedAt: match[1],
-        dev: stat.dev,
-        ino: stat.ino,
-        size: stat.size,
-        mtimeMs: stat.mtimeMs,
+        dev: Number(stat.dev),
+        ino: Number(stat.ino),
+        size: Number(stat.size),
+        rolloutStat: rolloutStatOf(stat),
+        // the same arithmetic as a numeric stat's mtimeMs
+        mtimeMs: Number(stat.mtimeNs / 1_000_000_000n) * 1000 + Number(stat.mtimeNs % 1_000_000_000n) / 1e6,
         mtimeIso: stat.mtime.toISOString(),
       });
     }

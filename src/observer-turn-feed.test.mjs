@@ -1,6 +1,6 @@
 import './test-env.mjs'; // keeps a direct `node --test` off the seat's live data roots (ADR 0078 follow-up)
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -508,7 +508,7 @@ test('observer feed: Codex chain cache gives the same result, follows a changed 
     const second = resolveObserverTurnFeed(options);
     writeFileSync(join(dir, file), '{broken');
     assert.deepEqual(resolveObserverTurnFeed(options), second, 'an unreadable cache is rebuilt');
-    assert.equal(JSON.parse(readFileSync(join(dir, file), 'utf8')).schema, 'throughline.observer_read_rollout_cache.v1');
+    assert.equal(JSON.parse(readFileSync(join(dir, file), 'utf8')).schema, 'throughline.observer_read_rollout_cache.v2');
 
     const secondId = '019dfaba-f87e-7f41-a144-d5ca7c6dd7f8';
     const secondPath = writeRollout(box.home, box.project, secondId, completeEvents('2026-07-15T00:09:00.000Z'));
@@ -520,6 +520,32 @@ test('observer feed: Codex chain cache gives the same result, follows a changed 
   } finally { rmSync(box.root, { recursive: true, force: true }); }
 });
 
+
+test('observer feed: an appended Codex rollout resumes from the cached boundary and matches a full parse', () => {
+  const box = fixture();
+  try {
+    const id = '019dfaba-f87e-7f41-a144-d5ca7c6dd7f9';
+    const options = { projectPath: box.project, codexHome: box.home, receiptOptions: box.receiptOptions };
+    const dir = join(appStateRoot(box.receiptOptions.env), 'observer-read-rollouts');
+    const path = writeRollout(box.home, box.project, id, completeEvents());
+    appendFileSync(path, '\n');
+    resolveObserverTurnFeed(options);
+    const [file] = readdirSync(dir);
+    const entry = () => Object.values(JSON.parse(readFileSync(join(dir, file), 'utf8')).entries)[0];
+    assert.equal(entry().boundary.chainLength, 1);
+
+    const next = completeEvents('2026-07-15T00:02:00.000Z').filter((row) => row.type !== 'session_meta');
+    appendFileSync(path, next.map((row) => `${JSON.stringify(row)}\n`).join(''));
+    const resumed = resolveObserverTurnFeed(options);
+    assert.equal(entry().boundary.chainLength, 2);
+    rmSync(join(dir, file));
+    assert.deepEqual(resolveObserverTurnFeed(options), resumed);
+
+    appendFileSync(path, '{broken\n'); // a corrupt static file is read but never resumed past
+    assert.deepEqual(resolveObserverTurnFeed(options).chain, resumed.chain);
+    assert.equal(entry().boundary, null);
+  } finally { rmSync(box.root, { recursive: true, force: true }); }
+});
 
 test('observer read v2: resync_required names why the cursor went stale (ADR 0077), v1 stays unchanged', () => {
   const box = fixture();
