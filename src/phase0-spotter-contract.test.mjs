@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
+import { createCaptureCursorSchema } from './db.mjs';
 
 import { captureCodexRolloutToDb } from './codex-capture.mjs';
 import { runCodexUserPromptSubmitHook } from './cli/codex-hook.mjs';
@@ -65,6 +66,7 @@ function makeCaptureDb() {
       source_id TEXT
     );
   `);
+  createCaptureCursorSchema(db);
   return db;
 }
 

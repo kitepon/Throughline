@@ -7,20 +7,7 @@ import { closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs';
  */
 const ANCHOR_BYTES = 64 * 1024;
 
-export function ensureCursorTable(db) {
-  db.exec(`CREATE TABLE IF NOT EXISTS codex_capture_cursor (
-    session_id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL, ino TEXT NOT NULL, byte_offset INTEGER NOT NULL,
-    head_sha256 TEXT NOT NULL, tail_sha256 TEXT NOT NULL, active_turns INTEGER NOT NULL, db_turns INTEGER NOT NULL,
-    task_started INTEGER NOT NULL, body_rows INTEGER NOT NULL, body_last_id INTEGER NOT NULL,
-    detail_rows INTEGER NOT NULL, detail_last_id INTEGER NOT NULL, usage_json TEXT NOT NULL, updated_at INTEGER NOT NULL,
-    write_seq INTEGER NOT NULL DEFAULT 0)`);
-  // The tail reads and the validity counts seek by (session_id, id); no other index serves them.
-  db.exec('CREATE INDEX IF NOT EXISTS idx_bodies_session_id ON bodies(session_id, id)');
-  db.exec('CREATE INDEX IF NOT EXISTS idx_details_session_id ON details(session_id, id)');
-}
-
 export function readCursorRow(db, sessionId) {
-  ensureCursorTable(db);
   return db.prepare('SELECT * FROM codex_capture_cursor WHERE session_id = ?').get(sessionId) ?? null;
 }
 
@@ -100,6 +87,5 @@ export function bumpWriteSeq(db, sessionId) {
 }
 
 export function deleteCursor(db, sessionId) {
-  ensureCursorTable(db);
   db.prepare('DELETE FROM codex_capture_cursor WHERE session_id = ?').run(sessionId);
 }

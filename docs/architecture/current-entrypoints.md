@@ -47,7 +47,7 @@ monitor taskのprovisioningはgetDb後・sessions登録前に行い、失敗はs
 | [cli/install](../../src/cli/install.mjs) | 各hostのhook設定の導入/削除。Antigravityは `~/.gemini/config/hooks.json` の `throughline` groupに `antigravity-hook session-start` と `stop` を登録し、`/tl` skillを置き、`harness-entries --json --antigravity` で同じ記述子を出力する |
 | src/session-start.mjs:run | stdin EOF、必須session、DB session登録、前任intent、monitor task、log。Cursor foregroundだけ初回handoffと注入まで実行 |
 | 同:findLatestClaudePredecessor | project/session条件のDB行を読み、実在transcript又は保存stateで前任を選ぶ。Claude以外はprefix正本で除外 |
-| src/db.mjs:getDb/initSchema/applySchemaMigrations | 製品私有DBのsingleton、WAL/timeout/journal limit/FK/schema0..13。migrationはBEGIN IMMEDIATE取得後にversionを再読し一括transaction、失敗rollback。接続初期化失敗でcloseしthrow |
+| src/db.mjs:getDb/initSchema/applySchemaMigrations | 製品私有DBのsingleton、WAL/timeout/journal limit/FK/schema0..14（v14 migrationが `codex_capture_cursor` 表と `bodies`/`details` の `(session_id, id)` indexを作る。hookはDDLを実行しない）。migrationはBEGIN IMMEDIATE取得後にversionを再読し一括transaction、失敗rollback。接続初期化失敗でcloseしthrow |
 | 同:openReadOnlyDb/settleFirstRead | readOnly接続と最初のread再試行、失敗close |
 | 同:migrateDefaultDb/DatabaseMigrationError | 既存DBだけを移行、未存在はnot_applicable、future schemaは拒否、finally close |
 

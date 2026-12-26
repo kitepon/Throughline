@@ -6,6 +6,7 @@ import { basename, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
+import { createCaptureCursorSchema } from './db.mjs';
 
 import {
   buildDetailRowsFromActiveTurns,
@@ -61,6 +62,7 @@ function makeDb() {
       source_id TEXT
     );
   `);
+  createCaptureCursorSchema(db);
   return db;
 }
 

@@ -58,6 +58,18 @@ test('Antigravity Stop saves completed pairs to the public recent-project handof
 
   const second = [...first, row(4, 'USER_INPUT', 'USER_EXPLICIT', 'Second request'),
     row(5, 'PLANNER_RESPONSE', 'MODEL', 'Final second answer')];
+  // A repeated Stop must not run no-op inserts over stored turns.
+  const sequence = () => {
+    const db = new DatabaseSync(join(env.THROUGHLINE_HOME, 'throughline.db'), { readOnly: true });
+    try {
+      return db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'bodies'").get().seq;
+    } finally {
+      db.close();
+    }
+  };
+  const stored = sequence();
+  assert.equal(stop().status, 0);
+  assert.equal(sequence(), stored);
   writeTranscript(second);
   assert.equal(stop({ terminationReason: 'error' }).status, 0);
   assert.equal(read().context, handoff.context);
@@ -67,6 +79,7 @@ test('Antigravity Stop saves completed pairs to the public recent-project handof
   assert.match(read().context, /First request/);
   assert.match(read().context, /Second request/);
   assert.match(read().context, /Final second answer/);
+  assert.equal(sequence(), stored + 2, 'only the new pair advances the sequence');
 });
 
 test('Antigravity hook failures are logged like the other hosts and never exit 2', (t) => {

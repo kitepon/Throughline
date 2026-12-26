@@ -14,7 +14,7 @@ export const DB_BUSY_TIMEOUT_MS = 5_000;
 // WAL が checkpoint で巻き戻った後、次の書き込みでファイルをこの大きさまで切り詰める (ADR 0042)。
 // 既定 (-1) は切り詰めないので、一度膨らんだ WAL は中身が空でも元の大きさのまま残る。
 export const WAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
-export const CURRENT_VERSION = 13;
+export const CURRENT_VERSION = 14;
 
 let _db = null;
 
@@ -118,6 +118,21 @@ function initSchema(db) {
     }
     throw error;
   }
+}
+
+/** Schema v14 (ADR 0080): the Codex capture cursor table and the (session_id, id) indexes its reads seek by. */
+export function createCaptureCursorSchema(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS codex_capture_cursor (
+      session_id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL, ino TEXT NOT NULL, byte_offset INTEGER NOT NULL,
+      head_sha256 TEXT NOT NULL, tail_sha256 TEXT NOT NULL, active_turns INTEGER NOT NULL, db_turns INTEGER NOT NULL,
+      task_started INTEGER NOT NULL, body_rows INTEGER NOT NULL, body_last_id INTEGER NOT NULL,
+      detail_rows INTEGER NOT NULL, detail_last_id INTEGER NOT NULL, usage_json TEXT NOT NULL, updated_at INTEGER NOT NULL,
+      write_seq INTEGER NOT NULL DEFAULT 0);
+    -- The tail reads and the cursor validity counts seek by (session_id, id); no other index serves them.
+    CREATE INDEX IF NOT EXISTS idx_bodies_session_id ON bodies(session_id, id);
+    CREATE INDEX IF NOT EXISTS idx_details_session_id ON details(session_id, id);
+  `);
 }
 
 function applySchemaMigrations(db, version) {
@@ -411,6 +426,9 @@ function applySchemaMigrations(db, version) {
       if (!sessionCols.some((c) => c.name === col)) db.exec(`ALTER TABLE sessions ADD COLUMN ${col} TEXT`);
     }
   }
+
+  // v13 → v14: Codex capture cursor. Once per DB: index DDL inside a live hook holds the write lock too long.
+  if (version < 14) createCaptureCursorSchema(db);
 
   if (version < CURRENT_VERSION) {
     db.exec(`PRAGMA user_version = ${CURRENT_VERSION}`);
