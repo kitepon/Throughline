@@ -10,6 +10,13 @@ shipped to npm but were not individually tagged on GitHub.
 
 ## [Unreleased]
 
+## [0.27.2] - 2026-12-26
+
+### Fixed
+
+- `observer-check` no longer returns `E_OBSERVER_CHECK_SOURCE` for a Codex rollout that is being appended to. It evaluates the size seen at discovery; rewrites, truncation and corrupt lines still fail.
+- `observer-check`, `observer-read` and `observer-wait` parse only what was appended since the last completed turn instead of the whole rollout. Both rollout caches move to `v2` and are rebuilt on first use.
+
 ## [0.27.1] - 2026-12-26
 
 ### Fixed
@@ -3138,7 +3145,8 @@ two attempts, instrument first instead of patching again.
 
 ---
 
-[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.27.1...HEAD
+[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.27.2...HEAD
+[0.27.2]: https://github.com/kitepon/Throughline/compare/v0.27.1...v0.27.2
 [0.27.1]: https://github.com/kitepon/Throughline/compare/v0.27.0...v0.27.1
 [0.27.0]: https://github.com/kitepon/Throughline/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/kitepon/Throughline/compare/v0.25.0...v0.26.0

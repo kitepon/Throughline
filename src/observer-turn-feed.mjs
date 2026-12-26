@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, isAbsolute, join } from 'node:path';
 import { appStateRoot } from './storage-roots.mjs';
-import { listCodexThreadCandidates, normalizeCodexProjectPath, isCodexProjectOrDescendant } from './codex-thread-index.mjs';
-import { parseCodexRolloutFile } from './codex-rollout-memory.mjs';
+import { listCodexThreadCandidates, normalizeCodexProjectPath, isCodexProjectOrDescendant, rolloutStatOf } from './codex-thread-index.mjs';
+import { CodexTailFallback, parseCodexRolloutFile } from './codex-rollout-memory.mjs';
+import { fdAnchors } from './codex-capture-cursor.mjs';
 import { hashAuditorBody } from './body-digest.mjs';
 import { buildBodyRowsFromActiveTurns, buildCodexThroughlineSessionId } from './codex-capture.mjs';
 import { readCompletedTurnReceiptSnapshot } from './completed-turn-receipts.mjs';
@@ -195,7 +196,8 @@ function claudeCandidates(projectPath, receiptOptions) {
 
 /**
  * Both caches are derived data kept under app-state (BugHub runtime-supervisor-cpu: a poll cost 1.3 CPU s):
- * the rollout's cwd (found once per file) and, per project, each rollout's chain while its file stat is unchanged.
+ * the rollout's cwd (found once per file) and, per project, each rollout's chain while its file stat is unchanged
+ * (an appended rollout is parsed only past its last quiescent boundary).
  */
 function codexCandidates(projectPath, codexHome, env) {
   const metaPath = sessionMetaCachePath(env);
@@ -208,20 +210,90 @@ function codexCandidates(projectPath, codexHome, env) {
   const used = new Map();
   let fresh = false;
   const chains = items.map((item) => {
-    const before = statSync(item.rolloutPath);
-    const stat = ROLLOUT_STAT_FIELDS.map((field) => before[field]);
-    const hit = stored.get(item.rolloutPath);
-    if (hit && hit.id === item.id && sameStat(hit.stat, stat)) { used.set(item.rolloutPath, hit); return hit.chain; }
-    const chain = codexChainOf(item, parseCodexRolloutFile(item.rolloutPath));
-    const after = statSync(item.rolloutPath);
-    // A file that moved during the parse is used once but not remembered.
-    if (ROLLOUT_STAT_FIELDS.every((field) => before[field] === after[field])) { used.set(item.rolloutPath, { id: item.id, stat, chain }); fresh = true; }
-    return chain;
+    const before = pathRolloutStat(item.rolloutPath);
+    const found = stored.get(item.rolloutPath);
+    const hit = found?.id === item.id ? found : null;
+    if (hit && sameStat(hit.stat, before)) { used.set(item.rolloutPath, hit); return hit.chain; }
+    const fd = openSync(item.rolloutPath, 'r');
+    try {
+      const fdBefore = rolloutStatOf(fstatSync(fd, { bigint: true }));
+      const maxBytes = fdBefore[2];
+      const prior = hit?.boundary && (hit.stat === null || isAppendOnly(hit.stat, fdBefore))
+        ? { boundary: hit.boundary, chain: hit.chain.slice(0, hit.boundary.chainLength) } : null;
+      const { parsed, chain, boundary } = parseRolloutSnapshot(item, fd, maxBytes, prior);
+      const fdAfter = rolloutStatOf(fstatSync(fd, { bigint: true }));
+      const after = pathRolloutStat(item.rolloutPath);
+      // A file that was rewritten during the parse is used once but not remembered.
+      if (parsed.shortRead || !isAppendOnly(before, fdBefore) || !isAppendOnly(fdBefore, fdAfter) || !isAppendOnly(fdAfter, after)) return chain;
+      const grew = fdAfter[2] > maxBytes || after[2] > maxBytes;
+      // Never resume past a corrupt line; a growing file's cut last line is not one.
+      const corrupt = parsed.stats.terminatedCorruptRows > 0 || (!grew && parsed.stats.corruptRows > 0);
+      const entry = { id: item.id, stat: grew ? null : fdBefore, chain, boundary: corrupt ? null : boundary };
+      if (hit && isIdlePoll(hit, entry, prefixDigest(hit.chain), prefixDigest(chain))) used.set(item.rolloutPath, hit);
+      else { used.set(item.rolloutPath, entry); fresh = true; }
+      return chain;
+    } finally {
+      closeSync(fd);
+    }
   });
-  if (fresh || used.size !== stored.size) {
+  const live = new Set(items.map((item) => item.rolloutPath));
+  const pruned = [...stored.keys()].some((path) => !live.has(path));
+  if (fresh || pruned) {
     writeJsonAtomic(chainPath, { schema: ROLLOUT_CHAIN_CACHE_SCHEMA, version: PACKAGE_VERSION, entries: Object.fromEntries(used) });
   }
   return items.map((item, index) => codexCandidateFromChain(item, chains[index])).filter((item) => item.chain.length > 0);
+}
+
+function pathRolloutStat(path) { return rolloutStatOf(statSync(path, { bigint: true })); }
+
+/** True when `next` is `prev` or `prev` with bytes appended: same file, never shrunk, never rewritten in place. */
+function isAppendOnly(prev, next) {
+  const [dev, ino, size, mtime, ctime] = prev;
+  if (next[0] !== dev || next[1] !== ino || next[2] < size) return false;
+  if (next[2] === size) return next[3] === mtime && next[4] === ctime;
+  return BigInt(next[3]) >= BigInt(mtime) && BigInt(next[4]) >= BigInt(ctime);
+}
+
+/**
+ * Parses [0, maxBytes) of an open rollout, reading only past prior.boundary when the bytes before it are unchanged.
+ * prior = { boundary, chain } where chain holds the completed turns up to that boundary.
+ */
+function parseRolloutSnapshot(item, fd, maxBytes, prior) {
+  const options = { fd, maxBytes, trackBoundaries: true };
+  let base = prior && anchorsMatch(fd, maxBytes, prior.boundary) ? prior : null;
+  let parsed;
+  if (base) {
+    try {
+      parsed = parseCodexRolloutFile(item.rolloutPath, { ...options, resume: base.boundary });
+    } catch (error) {
+      if (!(error instanceof CodexTailFallback)) throw error;
+      base = null;
+    }
+  }
+  parsed ??= parseCodexRolloutFile(item.rolloutPath, options);
+  const prefix = base?.chain ?? [];
+  const chain = [...prefix, ...codexChainOf(item, parsed)];
+  let boundary = base?.boundary ?? null;
+  if (parsed.boundary) {
+    const { offset, taskStarted, turns } = parsed.boundary;
+    const anchors = fdAnchors(fd, offset);
+    boundary = {
+      offset, ino: anchors.ino, headSha256: anchors.head, tailSha256: anchors.tail, taskStarted,
+      chainLength: prefix.length + codexChainOf(item, { activeTurns: parsed.activeTurns.slice(0, turns) }).length,
+    };
+  }
+  return { parsed, chain, boundary };
+}
+
+function anchorsMatch(fd, maxBytes, boundary) {
+  if (maxBytes < boundary.offset) return false;
+  const anchors = fdAnchors(fd, boundary.offset);
+  return anchors.ino === boundary.ino && anchors.head === boundary.headSha256 && anchors.tail === boundary.tailSha256;
+}
+
+/** A still-growing rollout with no new completed turn is not written again on every poll. */
+function isIdlePoll(hit, entry, hitPrefix, prefix) {
+  return hit.stat === null && entry.stat === null && hit.boundary?.offset === entry.boundary?.offset && hitPrefix === prefix;
 }
 
 function codexChainOf(item, parsed) {
@@ -232,12 +304,8 @@ function codexCandidateFromChain(item, chain) {
   return candidate('codex', sha256(item.id), chain, 1, buildCodexThroughlineSessionId(item.id));
 }
 
-function codexCandidateFromParsed(item, parsed) {
-  return codexCandidateFromChain(item, codexChainOf(item, parsed));
-}
-
 const SESSION_META_CACHE_SCHEMA = 'throughline.codex_session_meta_cache.v1';
-const ROLLOUT_CHAIN_CACHE_SCHEMA = 'throughline.observer_read_rollout_cache.v1';
+const ROLLOUT_CHAIN_CACHE_SCHEMA = 'throughline.observer_read_rollout_cache.v2';
 
 function sessionMetaCachePath(env = process.env) { return join(appStateRoot(env), 'codex-session-meta.json'); }
 // shortcut: one file per project is never deleted; delete observer-read-rollouts/ if projects are retired in bulk.
@@ -265,11 +333,23 @@ function readRolloutChainCache(path) {
 }
 
 function validChainCacheEntry(entry) {
-  return typeof entry?.id === 'string' && Array.isArray(entry.stat) && entry.stat.length === ROLLOUT_STAT_FIELDS.length &&
-    entry.stat.every(Number.isFinite) && Array.isArray(entry.chain) &&
+  return typeof entry?.id === 'string' && validStat(entry.stat) && Array.isArray(entry.chain) &&
     entry.chain.every((row) => row?.host === CODEX_HOST && isSha256Value(row.thread_sha256) && isSha256Value(row.origin_sha256) &&
       isSha256Value(row.user_sha256) && isSha256Value(row.assistant_sha256) && isSha256Value(row.source_sha256) &&
-      Number.isSafeInteger(row.completed_at));
+      Number.isSafeInteger(row.completed_at)) &&
+    (entry.boundary === null || validBoundary(entry.boundary) && Number.isSafeInteger(entry.boundary.chainLength) &&
+      entry.boundary.chainLength >= 0 && entry.boundary.chainLength <= entry.chain.length);
+}
+
+/** null marks a rollout that was still growing: no stat can vouch for its cached result. */
+function validStat(stat) {
+  return stat === null || Array.isArray(stat) && stat.length === 5 && Number.isSafeInteger(stat[2]) &&
+    [stat[0], stat[1], stat[3], stat[4]].every((value) => typeof value === 'string' && /^-?\d+$/.test(value));
+}
+
+function validBoundary(boundary) {
+  return Number.isSafeInteger(boundary?.offset) && boundary.offset > 0 && typeof boundary.ino === 'string' &&
+    isSha256Value(boundary.headSha256) && isSha256Value(boundary.tailSha256) && Number.isSafeInteger(boundary.taskStarted);
 }
 
 // shortcut: last writer wins between concurrent readers; a lost entry only costs one re-parse later.
@@ -284,8 +364,9 @@ function writeJsonAtomic(path, value) {
   }
 }
 
-export const OBSERVER_CHECK_ROLLOUT_CACHE_SCHEMA = 'throughline.observer_check_rollout_cache.v1';
-const ROLLOUT_STAT_FIELDS = ['dev', 'ino', 'size', 'mtimeMs', 'ctimeMs'];
+export const OBSERVER_CHECK_ROLLOUT_CACHE_SCHEMA = 'throughline.observer_check_rollout_cache.v2';
+// Quiescent rollouts that keep a resume boundary; older ones are parsed in full if they ever grow again.
+const MAX_RETAINED_BOUNDARIES = 256;
 
 export function defaultObserverCheckRolloutCachePath(env = process.env) {
   return join(appStateRoot(env), 'observer-check-rollouts.json');
@@ -293,13 +374,14 @@ export function defaultObserverCheckRolloutCachePath(env = process.env) {
 
 /**
  * One request owns the catalog and must close it after checking its projects.
- * A rollout's check summary is reused across requests while its file stat is unchanged
+ * A rollout's check summary is reused across requests while its file stat is unchanged, and an appended
+ * rollout is parsed only past its last quiescent boundary
  * (BugHub 9d0288c9: re-parsing every rollout each poll outgrew the caller's 60 s limit).
  */
 export function createObserverCheckCatalog({ codexHome, receiptOptions, cachePath } = {}) {
   const metaPath = cachePath === null ? null : join(dirname(cachePath ?? defaultObserverCheckRolloutCachePath(receiptOptions?.env)), 'codex-session-meta.json');
   const meta = metaPath === null ? undefined : readSessionMetaCache(metaPath);
-  let items = listCodexThreadCandidates({ codexHome, allProjects: true, limit: Number.MAX_SAFE_INTEGER, sessionMetaCache: meta });
+  let items = listCodexThreadCandidates({ codexHome, allProjects: true, limit: Number.MAX_SAFE_INTEGER, sessionMetaCache: meta, includeRolloutStat: true });
   if (meta?.dirty) writeJsonAtomic(metaPath, { schema: SESSION_META_CACHE_SCHEMA, entries: Object.fromEntries(meta.entries) });
   if (items.some((item) => typeof item.cwd !== 'string' || item.cwd.length === 0)) {
     throw new Error('observer check source project unavailable');
@@ -320,24 +402,10 @@ export function createObserverCheckCatalog({ codexHome, receiptOptions, cachePat
         if (!isCodexProjectOrDescendant(item.projectKey, key)) continue;
         if (!parsed.has(item.rolloutPath)) {
           try {
-            const before = statSync(item.rolloutPath);
-            if (before.mtimeMs !== item.mtimeMs) throw new Error('observer check source changed after discovery');
-            const stat = ROLLOUT_STAT_FIELDS.map((field) => before[field]);
-            const hit = stored.get(item.rolloutPath);
-            let summary;
-            if (hit && hit.id === item.id && sameStat(hit.stat, stat)) {
-              summary = hit.summary;
-            } else {
-              const value = parseCodexRolloutFile(item.rolloutPath);
-              const after = statSync(item.rolloutPath);
-              if (value.stats.corruptRows > 0 || ROLLOUT_STAT_FIELDS.some((field) => before[field] !== after[field])) {
-                throw new Error('observer check source changed or corrupt');
-              }
-              summary = checkSummary(codexCandidateFromParsed(item, value));
-              fresh = true;
-            }
-            used.set(item.rolloutPath, { id: item.id, stat, summary });
-            parsed.set(item.rolloutPath, summary);
+            const { entry, changed } = checkRollout(item, stored.get(item.rolloutPath));
+            fresh ||= changed;
+            used.set(item.rolloutPath, entry);
+            parsed.set(item.rolloutPath, entry.summary);
           } catch (error) { parsed.set(item.rolloutPath, error); }
         }
         const current = parsed.get(item.rolloutPath);
@@ -355,7 +423,54 @@ export function createObserverCheckCatalog({ codexHome, receiptOptions, cachePat
   };
 }
 
-// Only what the check fingerprint and latest-parent choice read; never bodies or session ids.
+/**
+ * Summarizes the rollout as it was at discovery. Appends made since are left for the next request; any other
+ * change, a short read or a corrupt line fails.
+ */
+function checkRollout(item, found) {
+  const before = pathRolloutStat(item.rolloutPath);
+  if (!isAppendOnly(item.rolloutStat, before)) throw new Error('observer check source changed after discovery');
+  const hit = found?.id === item.id ? found : null;
+  if (hit && sameStat(hit.stat, item.rolloutStat) && sameStat(before, item.rolloutStat)) return { entry: hit, changed: false };
+  const maxBytes = item.rolloutStat[2];
+  const fd = openSync(item.rolloutPath, 'r');
+  try {
+    const fdBefore = rolloutStatOf(fstatSync(fd, { bigint: true }));
+    if (!isAppendOnly(before, fdBefore)) throw new Error('observer check source changed after discovery');
+    const prior = hit?.boundary && (hit.stat === null || isAppendOnly(hit.stat, fdBefore))
+      ? { boundary: hit.boundary, chain: hit.boundary.chain.map((row) => checkChainEntry(item, row)) } : null;
+    const { parsed, chain, boundary } = parseRolloutSnapshot(item, fd, maxBytes, prior);
+    const fdAfter = rolloutStatOf(fstatSync(fd, { bigint: true }));
+    const after = pathRolloutStat(item.rolloutPath);
+    const grew = fdAfter[2] > maxBytes || after[2] > maxBytes;
+    if (parsed.shortRead || !isAppendOnly(fdBefore, fdAfter) || !isAppendOnly(fdAfter, after) ||
+      parsed.stats.terminatedCorruptRows > 0 || (parsed.stats.trailingFragmentCorrupt && !grew)) {
+      throw new Error('observer check source changed or corrupt');
+    }
+    const entry = {
+      id: item.id, stat: grew ? null : item.rolloutStat,
+      summary: checkSummary(codexCandidateFromChain(item, chain)),
+      boundary: boundary && {
+        offset: boundary.offset, ino: boundary.ino, headSha256: boundary.headSha256, tailSha256: boundary.tailSha256,
+        taskStarted: boundary.taskStarted,
+        chain: chain.slice(0, boundary.chainLength).map((row) => [row.user_sha256, row.assistant_sha256, row.completed_at, row.source_sha256]),
+      },
+    };
+    if (hit && isIdlePoll(hit, entry, hit.summary.prefix, entry.summary.prefix)) return { entry: hit, changed: false };
+    return { entry, changed: true };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// The check cache keeps only what differs per turn; the rest follows from the thread id.
+function checkChainEntry(item, [user, assistant, completedAt, source]) {
+  return {
+    host: 'codex', thread_sha256: sha256(item.id), origin_sha256: hashAuditorBody(buildCodexThroughlineSessionId(item.id)),
+    user_sha256: user, assistant_sha256: assistant, completed_at: completedAt, source_sha256: source,
+  };
+}
+
 function checkSummary(item) {
   return { host: item.host, threadHash: item.threadHash, historyFloor: item.historyFloor, latestAt: item.latestAt,
     sourceHash: item.sourceHash, prefix: prefixDigest(item.chain), empty: item.chain.length === 0 };
@@ -375,10 +490,13 @@ function readRolloutCache(path) {
 
 function validCacheEntry(entry) {
   const summary = entry?.summary;
-  return typeof entry?.id === 'string' && Array.isArray(entry.stat) && entry.stat.length === ROLLOUT_STAT_FIELDS.length &&
+  const boundary = entry?.boundary;
+  return typeof entry?.id === 'string' && validStat(entry.stat) &&
     summary && summary.host === CODEX_HOST && isSha256Value(summary.threadHash) && summary.historyFloor === 1 &&
     Number.isFinite(summary.latestAt) && isSha256Value(summary.sourceHash) && isSha256Value(summary.prefix) &&
-    typeof summary.empty === 'boolean';
+    typeof summary.empty === 'boolean' &&
+    (boundary === null || validBoundary(boundary) && Array.isArray(boundary.chain) && boundary.chain.every((row) =>
+      Array.isArray(row) && isSha256Value(row[0]) && isSha256Value(row[1]) && Number.isSafeInteger(row[2]) && isSha256Value(row[3])));
 }
 
 // shortcut: last writer wins between concurrent checks; a lost entry only costs one re-parse later.
@@ -387,6 +505,11 @@ function writeRolloutCache(path, stored, used, items) {
   const entries = {};
   for (const [file, entry] of stored) if (live.has(file)) entries[file] = entry;
   for (const [file, entry] of used) entries[file] = entry;
+  Object.entries(entries)
+    .filter(([, entry]) => entry.stat !== null && entry.boundary !== null)
+    .sort(([, a], [, b]) => (BigInt(a.stat[3]) < BigInt(b.stat[3]) ? 1 : -1))
+    .slice(MAX_RETAINED_BOUNDARIES)
+    .forEach(([file, entry]) => { entries[file] = { ...entry, boundary: null }; });
   writeJsonAtomic(path, { schema: OBSERVER_CHECK_ROLLOUT_CACHE_SCHEMA, version: PACKAGE_VERSION, entries });
 }
 

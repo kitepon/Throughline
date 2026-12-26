@@ -71,15 +71,32 @@ flowchart TD
 
 ## 完了source読取の再利用
 
-Codex rolloutは数千件・数GBになり得るため、request間とread/wait間で派生dataを再利用する。派生dataはすべて `<app-state>` 下のmode 0600のfileで、本文・session id・projectのpathは入らない（rolloutのpathはkey）。読めない・壊れている・別版・形が違う項目は空として作り直す。保存は一時file+renameで行い、失敗は結果に影響しない。同時実行は後勝ちで、失われた項目は次回の全文解析で戻る。
+Codex rolloutは数千件・数GBになり得て、稼働中のrolloutは追記され続けるため、request間とread/wait間で派生dataを再利用し、追記分だけを解析する。派生dataはすべて `<app-state>` 下のmode 0600のfileで、本文・session id・projectのpathは入らない（rolloutのpathはkey）。読めない・壊れている・別版・形が違う項目は空として作り直す。保存は一時file+renameで行い、失敗は結果に影響しない。同時実行は後勝ちで、失われた項目は次回の全文解析で戻る。
 
 | file | schema | キー → 値 | 再利用条件 | 書込み |
 |---|---|---|---|---|
 | `codex-session-meta.json` | `throughline.codex_session_meta_cache.v1` | rollout path → `dev/ino/size`とsession_metaのcwd/source/cli_version | `dev/ino`が同じでfileが読んだ時より小さくない（縮んだfileは読み直す）。rolloutを開かない | 先頭行が空又は途中でcwdが取れない時は保存しない。一覧に無いpathは外す |
-| `observer-check-rollouts.json` | `throughline.observer_check_rollout_cache.v1` | rollout path → host、thread SHA、history floor、最新完了時刻、source SHA、chain prefix digest、空か | path・thread id・`dev/ino/size/mtimeMs/ctimeMs`・Throughlineの版がすべて一致。全文解析なし | closeの時に新しい要約があれば、現存するrolloutの分だけ書く。`cachePath: null`は保存しない（試験用） |
-| `observer-read-rollouts/<project SHA256>.json` | `throughline.observer_read_rollout_cache.v1` | project内の一致rollout → `id`、`dev,ino,size,mtimeMs,ctimeMs`、完了chain（hashとtimestampだけ） | id・stat・Throughlineの版がすべて一致 | 解析の前後でstatが同じ時だけ保存。新項目又は消えたrolloutがある時だけ書く。一致rolloutが無いprojectはfileを読み書きしない |
+| `observer-check-rollouts.json` | `throughline.observer_check_rollout_cache.v2` | rollout path → `id`、stat（追記中は`null`）、要約（host、thread SHA、history floor、最新完了時刻、source SHA、chain prefix digest、空か）、resume境界 | 要約はpath・thread id・stat・Throughlineの版がすべて一致。境界は下の追記解析の条件 | closeの時に新しい要約があれば、現存するrolloutの分だけ書く。追記中で新しい完了ターンが無いpollは書かない。静止した項目の境界は新しい順に256件まで。`cachePath: null`は保存しない（試験用） |
+| `observer-read-rollouts/<project SHA256>.json` | `throughline.observer_read_rollout_cache.v2` | project内の一致rollout → `id`、stat（追記中は`null`）、完了chain（hashとtimestampだけ）、resume境界 | 要約はid・stat・Throughlineの版がすべて一致。境界は下の追記解析の条件 | 解析中に追記以外の変化があれば保存しない。新項目又は消えたrolloutがある時だけ書く（追記中で新しい完了ターンが無い項目は変化とみなさない）。一致rolloutが無いprojectはfileを読み書きしない |
 
-不一致又は未保存のrolloutは全文解析し、読取前後のfile一致と破損行を確認する。発見後の変化と破損行はcheckでは失敗になる。既read/waitの許容規則は変わらない。再利用しても出力のtoken・status・cursor・chain・page・DB本文投影は全文解析した場合と同じ値になる。
+### 追記解析
+
+- statは `{ bigint: true }` で取った `[dev, ino, size, mtimeNs, ctimeNs]`（NTFSのfile IDは2^53を超える）。「追記のみ」は、`dev`と`ino`が同じで、大きくなったなら`mtimeNs`と`ctimeNs`が戻っておらず、同じ大きさなら両方が同じ、という条件である。縮小・置換・同じ大きさでの書換えは追記ではない。
+- resume境界は、直近の静止した`task_complete`の位置、`ino`、その位置までの先頭と末尾64 KiBのSHA-256、`task_started`数、そこまでの完了chainである。境界があり、追記のみで、anchorが一致すれば、境界より後ろだけを解析する。境界より後ろの`compacted`・`thread_rolled_back`・境界前の呼出しへの出力（`CodexTailFallback`）と、anchor不一致では全文解析する。rollbackより前の境界は捨てる。
+- 読取りはrollout 1件につき1つのfdで行う。checkは一覧で見た大きさまでを解析し、それより後の追記は次回に回す。
+- checkが失敗にするのは、追記以外の変化、読取り不足、改行で終わる行のJSON破損、静止したfileの未終端行の破損である。追記中のfileの未終端行が読取り境界で切れているのは破損としない。
+- read/waitは追記以外の変化と読取り不足ではその場の結果だけ使って保存せず、破損行があれば境界を保存しない（追記中の未終端行は除く）。失敗にはしない。
+
+| 保存状態 | fileの状態 | 処理 | 次の保存状態 | checkの結果 |
+|---|---|---|---|---|
+| なし・壊れ・別版 | 静止 | 全文解析 | statと要約と境界 | changed / unchanged |
+| なし・壊れ・別版 | 追記中 | 一覧の大きさまで全文解析 | stat=null、要約と境界 | changed / unchanged |
+| statが一覧と一致 | 不変 | openしない | 不変 | changed / unchanged |
+| 境界あり | 追記のみでanchor一致 | 境界より後ろを解析 | 新しい完了ターンが無ければ境界を維持 | changed / unchanged |
+| 境界あり | fallback又はanchor不一致 | 同じfdで全文解析 | 要約と作り直した境界 | changed / unchanged |
+| 任意 | 追記以外の変化・読取り不足・破損行 | 閉じる | 上書きしない | error |
+
+失敗は呼出しごとで状態を持たないため、fileが落ち着けば次のpollで戻る。
 
 `observer-read-rollouts/` は退役したprojectの分が残る（`shortcut`: 自動では消さない。多数退役したら`observer-read-rollouts/`を消してよい）。
 
@@ -92,9 +109,14 @@ flowchart TD
   Catalog --> Project[read: 実在canonical projectとpath比較]
   Project --> Receipt[claudeCandidates: private receipt snapshot]
   Project --> Cache[該当rolloutだけ: request内再利用]
-  Cache --> Stat[発見時statと現statを照合]
-  Stat -->|path/thread id/dev/ino/size/mtime/ctimeが保存要約と一致| Summary[保存要約を再利用: 全文解析なし]
-  Stat -->|不一致又は未保存| Guard[全文解析と読取前後のfile一致と破損行確認]
+  Cache --> Stat[発見時statから現statが追記のみか照合]
+  Stat -->|path/thread id/statが保存要約と一致| Summary[保存要約を再利用: openしない]
+  Stat -->|不一致又は未保存| Open[fdを1つ開き境界とanchorを確認]
+  Open -->|境界が有効| Tail[境界より後ろを解析]
+  Open -->|境界なし・無効| Full[一覧の大きさまで全文解析]
+  Tail -->|CodexTailFallback| Full
+  Tail --> Guard[読取後も追記のみか・読取り不足・破損行を確認]
+  Full --> Guard
   Guard --> Chain[Codex完了chain組立て -> 要約: host/thread/floor/latest/source/prefix digest]
   Store --> Summary
   Receipt --> Result[全完了対象のfingerprintと曖昧判定]
@@ -102,13 +124,13 @@ flowchart TD
   Summary --> Result
   Result --> Core
   Project -->|source失敗| Error[callerへthrow: core又はCLIで固定codeへ写す]
-  Stat -->|発見後変化| Error
-  Guard -->|変化又は破損| Error
+  Stat -->|発見後に追記以外の変化| Error
+  Guard -->|追記以外の変化又は破損| Error
   Core --> Cleanup[finally close: 新要約があれば現存rolloutだけ一時file+renameで保存 / 失敗は無視 / cacheと一覧参照を解放]
   Existing[read/wait] --> Legacy[同じ完了chain組立て]
 ```
 
-catalogは対象の一覧・metadataをrequestごとに1回取得し、同じrolloutの全文解析を高々1回にする。metadataからprojectを特定できない一覧は全体失敗で、未変更として扱わない。`observer-read` / `observer-wait`（`readObserverTurnPage` / `resolveObserverTurnFeed`）は `codexCandidates` を通り、次の経路でrolloutを再利用する。引数なしの `listCodexThreadCandidates` 呼出し（doctor/codex-threads/token-monitor等）は変わらない。
+catalogは対象の一覧・metadataをrequestごとに1回取得し、同じrolloutの解析を高々1回にする。metadataからprojectを特定できない一覧は全体失敗で、未変更として扱わない。`observer-read` / `observer-wait`（`readObserverTurnPage` / `resolveObserverTurnFeed`）は `codexCandidates` を通り、次の経路でrolloutを再利用する。引数なしの `listCodexThreadCandidates` 呼出し（doctor/codex-threads/token-monitor等）は変わらない。
 
 ```mermaid
 flowchart TD
@@ -125,13 +147,13 @@ flowchart TD
   Cwd --> Match[projectに一致したrolloutだけ]
   First --> Match
   Match --> ChainStore[app-state observer-read-rollouts/project SHA.json: 読む / 壊れ・別版は空]
-  Match --> Same{id・dev/ino/size/mtime/ctime・版が保存と一致?}
+  Match --> Same{id・stat・版が保存と一致?}
   ChainStore --> Same
   Same -->|一致| Reuse[保存chainを使う: 全文解析なし]
-  Same -->|不一致又は未保存| Parse[parseCodexRolloutFileで全文解析してchain組立て]
-  Parse --> Moved{解析の前後でstatが同じ?}
-  Moved -->|同じ| Keep[新chainを保存へ追加]
-  Moved -->|変わった| Once[その場だけ使い保存しない]
+  Same -->|不一致又は未保存| Parse[1つのfdで解析: 境界が有効なら後ろだけ、無効又はfallbackなら全文]
+  Parse --> Moved{解析中の変化は追記のみで読取り不足なし?}
+  Moved -->|はい| Keep[chainと境界を保存へ追加 / 破損行があれば境界なし]
+  Moved -->|いいえ| Once[その場だけ使い保存しない]
   Reuse --> Out[Codex対象のchain]
   Keep --> Out
   Once --> Out

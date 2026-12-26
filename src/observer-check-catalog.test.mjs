@@ -22,7 +22,7 @@ function fixture() {
       event('task_started', undefined, '2026-07-15T00:00:02Z'),
       event('agent_message', text, '2026-07-15T00:00:03Z'),
       event('task_complete', undefined, '2026-07-15T00:00:04Z'),
-    ].map(JSON.stringify).join('\n'));
+    ].map((row) => `${JSON.stringify(row)}\n`).join(''));
     return path;
   }
   return { root, project, child, codexHome, receiptOptions, rollout };
@@ -32,17 +32,17 @@ test('check catalog shares discovery and full parses across parent, child and re
   const box = fixture(); let catalog;
   try {
     const parentFile = box.rollout('1', box.project); const childFile = box.rollout('2', box.child);
-    const read = fs.readFileSync; const head = fs.readSync; const counts = new Map(); let metadataReads = 0;
-    t.mock.method(fs, 'readFileSync', (path, ...args) => { counts.set(path, (counts.get(path) ?? 0) + 1); return read(path, ...args); });
-    t.mock.method(fs, 'readSync', (...args) => { metadataReads++; return head(...args); });
+    const open = fs.openSync; const counts = new Map();
+    t.mock.method(fs, 'openSync', (path, ...args) => { counts.set(path, (counts.get(path) ?? 0) + 1); return open(path, ...args); });
     syncBuiltinESMExports();
     catalog = createObserverCheckCatalog(box);
+    assert.equal(counts.get(parentFile), 1); assert.equal(counts.get(childFile), 1); // session_meta
+    counts.clear();
     const parent = catalog.read(box.project); const child = catalog.read(box.child);
     assert.deepEqual(catalog.read(box.project), parent);
     assert.notEqual(parent.projectSha256, child.projectSha256);
     assert.notEqual(parent.fingerprint, child.fingerprint);
     assert.equal(counts.get(parentFile), 1); assert.equal(counts.get(childFile), 1);
-    assert.equal(metadataReads, 2);
     catalog.close(); assert.throws(() => catalog.read(box.project), /closed/);
   } finally {
     catalog?.close(); t.mock.restoreAll(); syncBuiltinESMExports(); fs.rmSync(box.root, { recursive: true, force: true });
@@ -67,7 +67,7 @@ test('check catalog rejects corrupt matching source and discovery without projec
   const box = fixture(); let catalog;
   try {
     const path = box.rollout('1', box.project);
-    fs.appendFileSync(path, '\n{broken');
+    fs.appendFileSync(path, '{broken');
     catalog = createObserverCheckCatalog(box); assert.throws(() => catalog.read(box.project), /corrupt/);
     catalog.close(); fs.writeFileSync(path, '{}\n');
     assert.throws(() => createObserverCheckCatalog(box), /project unavailable/);
@@ -90,10 +90,10 @@ test('check catalog reuses an unchanged rollout summary across requests and re-p
   try {
     const path = box.rollout('1', box.project);
     catalog = createObserverCheckCatalog(box); const first = catalog.read(box.project); catalog.close();
-    assert.equal(JSON.parse(fs.readFileSync(cachePath, 'utf8')).schema, 'throughline.observer_check_rollout_cache.v1');
+    assert.equal(JSON.parse(fs.readFileSync(cachePath, 'utf8')).schema, 'throughline.observer_check_rollout_cache.v2');
     if (process.platform !== 'win32') assert.equal(fs.statSync(cachePath).mode & 0o777, 0o600);
-    const read = fs.readFileSync; let rolloutReads = 0;
-    t.mock.method(fs, 'readFileSync', (file, ...args) => { if (file === path) rolloutReads++; return read(file, ...args); });
+    const open = fs.openSync; let rolloutReads = 0;
+    t.mock.method(fs, 'openSync', (file, ...args) => { if (file === path) rolloutReads++; return open(file, ...args); });
     syncBuiltinESMExports();
     catalog = createObserverCheckCatalog(box); assert.deepEqual(catalog.read(box.project), first); catalog.close();
     assert.equal(rolloutReads, 0);
@@ -107,4 +107,79 @@ test('check catalog reuses an unchanged rollout summary across requests and re-p
   } finally {
     catalog?.close(); t.mock.restoreAll(); syncBuiltinESMExports(); fs.rmSync(box.root, { recursive: true, force: true });
   }
+});
+
+const turn = (request, answer, second, { complete = true } = {}) => [
+  { type: 'event_msg', payload: { type: 'user_message', message: request } },
+  { type: 'event_msg', payload: { type: 'task_started' } },
+  { type: 'event_msg', payload: { type: 'agent_message', message: answer } },
+  ...(complete ? [{ type: 'event_msg', timestamp: `2026-07-15T00:01:${second}Z`, payload: { type: 'task_complete' } }] : []),
+].map((row) => `${JSON.stringify(row)}\n`).join('');
+
+const check = (box, options = {}) => {
+  const catalog = createObserverCheckCatalog({ ...box, ...options });
+  try { return catalog.read(box.project); } finally { catalog.close(); }
+};
+const readCache = (box) => Object.values(JSON.parse(fs.readFileSync(join(box.root, 'state', 'throughline', 'observer-check-rollouts.json'), 'utf8')).entries)[0];
+
+test('check catalog evaluates an appended rollout up to its discovery size, ignoring a cut last line', () => {
+  const box = fixture();
+  try {
+    const path = box.rollout('1', box.project);
+    const first = check(box);
+    const next = turn('second', 'two', '01');
+    fs.appendFileSync(path, next.slice(0, 20));
+    const catalog = createObserverCheckCatalog(box);
+    fs.appendFileSync(path, next.slice(20));
+    try { assert.deepEqual(catalog.read(box.project), first); } finally { catalog.close(); }
+    assert.equal(readCache(box).stat, null);
+    assert.deepEqual(check(box), check(box, { cachePath: null }));
+    assert.notEqual(check(box).fingerprint, first.fingerprint);
+  } finally { fs.rmSync(box.root, { recursive: true, force: true }); }
+});
+
+test('check catalog parses only past the last boundary, writes nothing on an idle poll, and survives a rollback', (t) => {
+  const box = fixture();
+  const cachePath = join(box.root, 'state', 'throughline', 'observer-check-rollouts.json');
+  try {
+    const path = box.rollout('1', box.project, 'x'.repeat(2_000_000));
+    check(box);
+    fs.appendFileSync(path, turn('second', 'two', '01'));
+    const read = fs.readSync; let bytes = 0;
+    t.mock.method(fs, 'readSync', (...args) => { const n = read(...args); bytes += n; return n; });
+    syncBuiltinESMExports();
+    const tail = check(box);
+    t.mock.restoreAll(); syncBuiltinESMExports();
+    assert.ok(bytes < 1_000_000, `read ${bytes} bytes`);
+    assert.deepEqual(tail, check(box, { cachePath: null }));
+    assert.equal(readCache(box).boundary.chain.length, 2);
+
+    // Still growing and no new completed turn: the second such poll leaves the cache file alone.
+    const growing = () => {
+      const catalog = createObserverCheckCatalog(box);
+      fs.appendFileSync(path, `${JSON.stringify({ type: 'event_msg', payload: { type: 'token_count' } })}\n`);
+      try { return catalog.read(box.project); } finally { catalog.close(); }
+    };
+    fs.appendFileSync(path, turn('third', 'three', '02', { complete: false }));
+    assert.deepEqual(growing(), tail);
+    const written = fs.statSync(cachePath, { bigint: true }).mtimeNs;
+    assert.deepEqual(growing(), tail);
+    assert.equal(fs.statSync(cachePath, { bigint: true }).mtimeNs, written);
+
+    fs.appendFileSync(path, `${JSON.stringify({ type: 'event_msg', payload: { type: 'thread_rolled_back', num_turns: 2 } })}\n`);
+    const rolled = check(box);
+    assert.deepEqual(rolled, check(box, { cachePath: null }));
+    assert.notEqual(rolled.fingerprint, tail.fingerprint);
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); fs.rmSync(box.root, { recursive: true, force: true }); }
+});
+
+test('check catalog fails on a corrupt terminated line even while the rollout grows', () => {
+  const box = fixture();
+  try {
+    const path = box.rollout('1', box.project);
+    fs.appendFileSync(path, '{broken\n');
+    const catalog = createObserverCheckCatalog(box);
+    fs.appendFileSync(path, turn('second', 'two', '01'));
+    try { assert.throws(() => catalog.read(box.project), /corrupt/); } finally { catalog.close(); }
+  } finally { fs.rmSync(box.root, { recursive: true, force: true }); }
 });

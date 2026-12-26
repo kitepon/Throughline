@@ -44,14 +44,19 @@ function rowsMatch(db, table, sessionId, lastId, rows) {
 export function fileAnchors(path, offset) {
   const fd = openSync(path, 'r');
   try {
-    return {
-      head: digest(fd, 0, Math.min(ANCHOR_BYTES, offset)),
-      tail: digest(fd, Math.max(0, offset - ANCHOR_BYTES), offset),
-      ino: String(fstatSync(fd, { bigint: true }).ino),
-    };
+    return fdAnchors(fd, offset);
   } finally {
     closeSync(fd);
   }
+}
+
+export function fdAnchors(fd, offset) {
+  const head = digest(fd, 0, Math.min(ANCHOR_BYTES, offset));
+  return {
+    head,
+    tail: offset <= ANCHOR_BYTES ? head : digest(fd, offset - ANCHOR_BYTES, offset),
+    ino: String(fstatSync(fd, { bigint: true }).ino),
+  };
 }
 
 function digest(fd, from, to) {
