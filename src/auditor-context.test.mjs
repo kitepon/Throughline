@@ -382,7 +382,8 @@ for (const [name, holdMs] of [['1秒を超えるwriter lockは解放を待って
     const [code] = await exited;
     assert.equal(code, 0);
   } finally {
-    if (writer.exitCode === null) writer.kill('SIGTERM');
+    writer.kill('SIGTERM');
+    await exited; // Windows refuses to remove the DB while the writer process still holds it
     rmSync(dir, { recursive: true, force: true });
   }
 });
