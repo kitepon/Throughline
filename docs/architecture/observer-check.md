@@ -84,7 +84,7 @@ Codex rolloutは数千件・数GBになり得て、稼働中のrolloutは追記�
 - statは `{ bigint: true }` で取った `[dev, ino, size, mtimeNs, ctimeNs]`（NTFSのfile IDは2^53を超える）。「追記のみ」は、`dev`と`ino`が同じで、大きくなったなら`mtimeNs`と`ctimeNs`が戻っておらず、同じ大きさなら両方が同じ、という条件である。縮小・置換・同じ大きさでの書換えは追記ではない。
 - resume境界は、直近の静止した`task_complete`の位置、`ino`、その位置までの先頭と末尾64 KiBのSHA-256、`task_started`数、そこまでの完了chainである。境界があり、追記のみで、anchorが一致すれば、境界より後ろだけを解析する。境界より後ろの`compacted`・`thread_rolled_back`・境界前の呼出しへの出力（`CodexTailFallback`）と、anchor不一致では全文解析する。rollbackより前の境界は捨てる。
 - 読取りはrollout 1件につき1つのfdで行う。checkは一覧で見た大きさまでを解析し、それより後の追記は次回に回す。
-- checkが失敗にするのは、追記以外の変化、読取り不足、改行で終わる行のJSON破損、静止したfileの未終端行の破損である。追記中のfileの未終端行が読取り境界で切れているのは破損としない。
+- checkが失敗にするのは、追記以外の変化、読取り不足、改行で終わる行のJSON破損である。未終端の最終行は、追記中か静止かを問わず破損とせず、完了済みの前半で評価する（境界は改行で終わる`task_complete`だけに置くので、後で追記されればその行を読み直し、次の行が改行無しで連結した場合は破損行としてerror）。
 - read/waitは追記以外の変化と読取り不足ではその場の結果だけ使って保存せず、破損行があれば境界を保存しない（追記中の未終端行は除く）。失敗にはしない。
 
 | 保存状態 | fileの状態 | 処理 | 次の保存状態 | checkの結果 |
@@ -94,7 +94,7 @@ Codex rolloutは数千件・数GBになり得て、稼働中のrolloutは追記�
 | statが一覧と一致 | 不変 | openしない | 不変 | changed / unchanged |
 | 境界あり | 追記のみでanchor一致 | 境界より後ろを解析 | 新しい完了ターンが無ければ境界を維持 | changed / unchanged |
 | 境界あり | fallback又はanchor不一致 | 同じfdで全文解析 | 要約と作り直した境界 | changed / unchanged |
-| 任意 | 追記以外の変化・読取り不足・破損行 | 閉じる | 上書きしない | error |
+| 任意 | 追記以外の変化・読取り不足・改行で終わる破損行 | 閉じる | 上書きしない | error |
 
 失敗は呼出しごとで状態を持たないため、fileが落ち着けば次のpollで戻る。
 
@@ -115,7 +115,7 @@ flowchart TD
   Open -->|境界が有効| Tail[境界より後ろを解析]
   Open -->|境界なし・無効| Full[一覧の大きさまで全文解析]
   Tail -->|CodexTailFallback| Full
-  Tail --> Guard[読取後も追記のみか・読取り不足・破損行を確認]
+  Tail --> Guard[読取後も追記のみか・読取り不足・改行で終わる破損行を確認]
   Full --> Guard
   Guard --> Chain[Codex完了chain組立て -> 要約: host/thread/floor/latest/source/prefix digest]
   Store --> Summary
@@ -125,7 +125,7 @@ flowchart TD
   Result --> Core
   Project -->|source失敗| Error[callerへthrow: core又はCLIで固定codeへ写す]
   Stat -->|発見後に追記以外の変化| Error
-  Guard -->|追記以外の変化又は破損| Error
+  Guard -->|追記以外の変化・読取り不足・改行で終わる破損行| Error
   Core --> Cleanup[finally close: 新要約があれば現存rolloutだけ一時file+renameで保存 / 失敗は無視 / cacheと一覧参照を解放]
   Existing[read/wait] --> Legacy[同じ完了chain組立て]
 ```

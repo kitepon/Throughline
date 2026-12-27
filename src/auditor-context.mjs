@@ -6,7 +6,7 @@ import { CLAUDE_HOST, CODEX_HOST, isCodexSessionId } from './hosts/identity.mjs'
 import { parseCodexRolloutFile } from './codex-rollout-memory.mjs';
 import { getLogicalTurnGroups } from './transcript-reader.mjs';
 import { hashAuditorBody, normalizeAuditorBody } from './body-digest.mjs';
-import { CURRENT_VERSION, settleFirstRead } from './db.mjs';
+import { CURRENT_VERSION, DB_BUSY_TIMEOUT_MS, isSqliteBusy, settleFirstRead } from './db.mjs';
 import { dataRoot } from './storage-roots.mjs';
 
 export { hashAuditorBody, normalizeAuditorBody } from './body-digest.mjs';
@@ -16,7 +16,6 @@ export const AUDITOR_CONTEXT_DB_SCHEMA_VERSION = CURRENT_VERSION;
 export const DEFAULT_AUDITOR_RECENT_TURNS = 2;
 export const DEFAULT_AUDITOR_MAX_BODY_CHARS = 1200;
 export const DEFAULT_AUDITOR_MAX_TOTAL_CHARS = 4000;
-const OBSERVER_PROJECTION_BUSY_TIMEOUT_MS = 1_000;
 
 export function defaultAuditorContextDbPath() {
   return join(dataRoot(), 'throughline.db');
@@ -196,13 +195,13 @@ export function readCompletedPairProjection({
   let db;
   try {
     db = new DatabaseSync(dbPath, { readOnly: true });
-    db.exec(`PRAGMA busy_timeout = ${OBSERVER_PROJECTION_BUSY_TIMEOUT_MS}`);
+    db.exec(`PRAGMA busy_timeout = ${DB_BUSY_TIMEOUT_MS}`);
   } catch (cause) {
     db?.close();
     throw new AuditorContextError('E_AUDITOR_CONTEXT_DB_OPEN', 'auditor context DB could not be opened', { cause });
   }
   try {
-    settleFirstRead(db, { timeoutMs: OBSERVER_PROJECTION_BUSY_TIMEOUT_MS });
+    settleFirstRead(db);
     const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
     if (version < 9 || version > AUDITOR_CONTEXT_DB_SCHEMA_VERSION) throw new AuditorContextError('E_AUDITOR_CONTEXT_SCHEMA', 'auditor context DB schema is unsupported');
     const session = db.prepare('SELECT session_id, project_path FROM sessions WHERE session_id = ?').get(sessionId);
@@ -221,6 +220,8 @@ export function readCompletedPairProjection({
     return { status: 'fresh', turns: boundProjectedPairs(matched, { maxBodyChars, maxTotalChars }) };
   } catch (cause) {
     if (cause instanceof AuditorContextError) throw cause;
+    // A writer held the lock past the busy wait: nothing was read, so the caller retries without advancing its cursor.
+    if (isSqliteBusy(cause)) return { status: 'pending', reason: 'db_busy', turns: [] };
     throw new AuditorContextError('E_AUDITOR_CONTEXT_QUERY', 'auditor context query failed', { cause });
   } finally { db.close(); }
 }

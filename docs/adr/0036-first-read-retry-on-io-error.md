@@ -35,6 +35,9 @@ node:sqlite からは取れないので確かめていない）。Throughline �
 3. Throughline の DB を開く所は、開いた直後にここを通す: `getDb()`、`openReadOnlyDb()`、`migrateDefaultDb()`、
    `auditor-context`（2か所）、`caveat-context`、`factory-diagnostics`、`recall`。hook の途中で呼ばれる
    `caveat-context` と Observer 向けの読み出しは、それぞれの `busy_timeout` と同じ 1 秒を期限にする。
+   **2026-12-28追補（0.27.3）:** Observer 向けの読み出し（`readCompletedPairProjection`）の `busy_timeout` と期限は 5 秒にした
+   （ADR 0013 の追補）。超えた `SQLITE_BUSY` は `projection_pending` で、本文も cursor も返さない。
+   `readAuditorContext` と `caveat-context` は変えていない。
 4. hook は今までどおり DB を閉じずに終わる。終わる時に閉じると、最後の接続が checkpoint と WAL の削除を
    行い、hook の終了が遅くなる。host に止められた process は閉じられないので、閉じる側だけでは無くせない。
 5. `hook-failures.log` に、node:sqlite が付ける拡張 code（`errcode`）を残す。`disk I/O error` は文面が同じでも

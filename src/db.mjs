@@ -32,7 +32,7 @@ export function openReadOnlyDb(path = DB_PATH) {
 
 const WAL_SWITCH_RETRY_MS = 25;
 
-function isSqliteBusy(error) {
+export function isSqliteBusy(error) {
   if (typeof error?.errcode === 'number') return (error.errcode & 0xff) === 5;
   return /database is locked/u.test(String(error?.message ?? ''));
 }

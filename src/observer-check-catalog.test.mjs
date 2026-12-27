@@ -67,7 +67,7 @@ test('check catalog rejects corrupt matching source and discovery without projec
   const box = fixture(); let catalog;
   try {
     const path = box.rollout('1', box.project);
-    fs.appendFileSync(path, '{broken');
+    fs.appendFileSync(path, '{broken\n');
     catalog = createObserverCheckCatalog(box); assert.throws(() => catalog.read(box.project), /corrupt/);
     catalog.close(); fs.writeFileSync(path, '{}\n');
     assert.throws(() => createObserverCheckCatalog(box), /project unavailable/);
@@ -182,4 +182,31 @@ test('check catalog fails on a corrupt terminated line even while the rollout gr
     fs.appendFileSync(path, turn('second', 'two', '01'));
     try { assert.throws(() => catalog.read(box.project), /corrupt/); } finally { catalog.close(); }
   } finally { fs.rmSync(box.root, { recursive: true, force: true }); }
+});
+
+test('check catalog accepts a quiescent rollout with a cut last line, caches it and tail-parses a later append', (t) => {
+  for (const glued of [false, true]) {
+    const box = fixture();
+    try {
+      const path = box.rollout('1', box.project);
+      const clean = check(box, { cachePath: null });
+      // The cut line is either the head of the next event (completed later) or garbage that the next write is glued to.
+      const next = turn('second', 'two', '01');
+      fs.appendFileSync(path, glued ? '{broken' : next.slice(0, 20));
+      assert.deepEqual(check(box), clean);
+      assert.notEqual(readCache(box).stat, null);
+      assert.notEqual(readCache(box).boundary, null);
+
+      const open = fs.openSync; let rolloutReads = 0;
+      t.mock.method(fs, 'openSync', (file, ...args) => { if (file === path) rolloutReads++; return open(file, ...args); });
+      syncBuiltinESMExports();
+      assert.deepEqual(check(box), clean);
+      t.mock.restoreAll(); syncBuiltinESMExports();
+      assert.equal(rolloutReads, 0);
+
+      fs.appendFileSync(path, glued ? next : next.slice(20));
+      if (glued) assert.throws(() => check(box), /corrupt/);
+      else assert.deepEqual(check(box), check(box, { cachePath: null }));
+    } finally { t.mock.restoreAll(); syncBuiltinESMExports(); fs.rmSync(box.root, { recursive: true, force: true }); }
+  }
 });
