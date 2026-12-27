@@ -671,3 +671,34 @@ test('observer read v2: since pages never split one completed_at across a page e
     rmSync(box.root, { recursive: true, force: true });
   }
 });
+
+test('observer read v2: since read returns projection_pending when the DB is busy at any lookup', (t) => {
+  const box = fixture();
+  const dbPath = join(box.root, 'throughline.db');
+  let db;
+  try {
+    db = createProjectionDb(dbPath, box.project, 'conv-a');
+    for (let n = 1; n <= 4; n++) addClaudeTurn(box, db, { sessionId: 'conv-a', origin: 'o' + n, turn: n, user: 'u' + n, assistant: 'a' + n, at: n * 10 });
+    db.prepare('DELETE FROM bodies WHERE turn_number = 1').run();
+    const prepare = DatabaseSync.prototype.prepare;
+    let lookups = 0; let busyAt = 0;
+    t.mock.method(DatabaseSync.prototype, 'prepare', function (sql) {
+      if (sql.startsWith('SELECT session_id, project_path') && ++lookups === busyAt) throw Object.assign(new Error('database is locked'), { errcode: 5 });
+      return prepare.call(this, sql);
+    });
+    const base = { projectPath: box.project, codexHome: box.home, receiptOptions: box.receiptOptions, dbPath, wire: 'v2', sinceCompletedAt: 0 };
+    const clean = readObserverTurnPage(base);
+    assert.deepEqual([clean.status, clean.turns.length, clean.historyTruncated], ['since', 3, true]);
+    // first read, newest-turn probe, two binary-search steps, final suffix read
+    assert.equal(lookups, 5);
+    for (let call = 1; call <= 5; call++) {
+      lookups = 0; busyAt = call;
+      const busy = readObserverTurnPage(base);
+      assert.deepEqual([busy.status, busy.throughCursor, busy.turns, busy.page], ['projection_pending', null, [], { complete: false, nextToken: null }], `busy at lookup ${call}`);
+    }
+  } finally {
+    t.mock.restoreAll();
+    db?.close();
+    rmSync(box.root, { recursive: true, force: true });
+  }
+});

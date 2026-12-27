@@ -10,6 +10,13 @@ shipped to npm but were not individually tagged on GitHub.
 
 ## [Unreleased]
 
+## [0.27.3] - 2026-12-28
+
+### Fixed
+
+- `observer-check` no longer returns `E_OBSERVER_CHECK_SOURCE` on every poll for a Codex rollout whose last line was cut off and is no longer growing. The completed turns are evaluated and cached; a corrupt line that ends with a newline still fails.
+- `observer-read` and `observer-wait` wait 5 seconds (was 1) for a writer holding the database lock, and report `projection_pending` with no turns and no cursor instead of failing when the lock outlasts that.
+
 ## [0.27.2] - 2026-12-26
 
 ### Fixed
@@ -3145,7 +3152,8 @@ two attempts, instrument first instead of patching again.
 
 ---
 
-[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.27.2...HEAD
+[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.27.3...HEAD
+[0.27.3]: https://github.com/kitepon/Throughline/compare/v0.27.2...v0.27.3
 [0.27.2]: https://github.com/kitepon/Throughline/compare/v0.27.1...v0.27.2
 [0.27.1]: https://github.com/kitepon/Throughline/compare/v0.27.0...v0.27.1
 [0.27.0]: https://github.com/kitepon/Throughline/compare/v0.26.0...v0.27.0

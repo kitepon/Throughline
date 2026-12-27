@@ -331,7 +331,7 @@ test('readCompletedPairProjection: missing session is pending without any body',
   });
 });
 
-test('readCompletedPairProjection: bounded wait内にwriter lockが解放されれば同じpairを読む', async () => {
+for (const [name, holdMs] of [['1秒を超えるwriter lockは解放を待って同じpairを読む', 1_300], ['busy_timeoutを超えるwriter lockはdb_busyのpendingを返す', 20_000]]) test(`readCompletedPairProjection: ${name}`, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tl-observer-read-busy-'));
   const path = join(dir, 'throughline.db');
   const pair = { originSessionId: 'origin-a', turnNumber: 1, user: 'user', assistant: 'answer' };
@@ -362,7 +362,7 @@ test('readCompletedPairProjection: bounded wait内にwriter lockが解放され�
     const db = new DatabaseSync(process.argv[1]);
     db.exec('BEGIN EXCLUSIVE');
     process.stdout.write('ready\\n');
-    setTimeout(() => { db.exec('ROLLBACK'); db.close(); }, 200);
+    setTimeout(() => { db.exec('ROLLBACK'); db.close(); }, ${holdMs});
   `, path], { stdio: ['ignore', 'pipe', 'pipe'] });
   const exited = once(writer, 'exit');
   try {
@@ -371,9 +371,14 @@ test('readCompletedPairProjection: bounded wait内にwriter lockが解放され�
     const result = readCompletedPairProjection({
       dbPath: path, sessionId: 'session-1', projectRoot: '/repo', expectedPairs,
     });
+    if (holdMs > 5_000) {
+      assert.deepEqual(result, { status: 'pending', reason: 'db_busy', turns: [] });
+      assert.ok(Date.now() - startedAt >= 4_900);
+      return;
+    }
     assert.equal(result.status, 'fresh');
     assert.deepEqual(result.turns.map((turn) => turn.origin_sha256), expectedPairs.map((entry) => entry.origin_sha256));
-    assert.ok(Date.now() - startedAt >= 100);
+    assert.ok(Date.now() - startedAt >= 1_000);
     const [code] = await exited;
     assert.equal(code, 0);
   } finally {

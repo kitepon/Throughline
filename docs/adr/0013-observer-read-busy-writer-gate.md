@@ -24,6 +24,8 @@ completed feedはDB lagを`projection_pending`として扱うが、SQLite lock�
 4. CLI再spawn、別DB、古い本文、cursor進行へのfallbackは追加しない。
 5. Spotter向け`readAuditorContext`の既存lock failure契約は変更しない。
 
+**2026-12-28追補（0.27.3、決定3とAcceptanceを改める）:** 大きい共有DBではwriterがlockを1秒超保持し、Observer readがhard failureになった。`readCompletedPairProjection`の待ちはwriterと同じ`DB_BUSY_TIMEOUT_MS`（5秒）にし、超えた`SQLITE_BUSY`は`projection_pending`にする（exit 0）。本文もcursorも返さないのでstale成功ではない。schema・project不一致とbusy以外のI/Oはhard failureのまま。`readAuditorContext`と`readCaveatContext`は変更しない。
+
 ## Acceptance
 
 - 別processがexclusive writer lockを保持中でも、上限内に解放すればcompleted projectionが同じpairを返す。

@@ -444,7 +444,7 @@ function checkRollout(item, found) {
     const after = pathRolloutStat(item.rolloutPath);
     const grew = fdAfter[2] > maxBytes || after[2] > maxBytes;
     if (parsed.shortRead || !isAppendOnly(fdBefore, fdAfter) || !isAppendOnly(fdAfter, after) ||
-      parsed.stats.terminatedCorruptRows > 0 || (parsed.stats.trailingFragmentCorrupt && !grew)) {
+      parsed.stats.terminatedCorruptRows > 0) {
       throw new Error('observer check source changed or corrupt');
     }
     const entry = {
@@ -704,36 +704,47 @@ function readSinceTurns({ candidates, projectSha256, project, since, limit, dbPa
   page.forEach((row, index) => { const key = row.item; groups.set(key, [...(groups.get(key) ?? []), index]); });
   const pending = () => base({ ...header, status: 'projection_pending', throughCursor: null, page: { complete: false, nextToken: null } });
   let lost = false;
-  for (const [item, indexes] of groups) {
-    const project_ = (from) => readCompletedPairProjection({
-      ...(dbPath === undefined ? {} : { dbPath }), sessionId: item.sessionId, projectRoot: project,
-      expectedPairs: indexes.slice(from).map((index) => { const { origin_sha256, user_sha256, assistant_sha256 } = page[index].entry; return { origin_sha256, user_sha256, assistant_sha256 }; }),
-      fullBodies: true,
-    });
-    let from = 0;
-    let projection = project_(0);
-    if (projection.status === 'pending') {
-      // The newest turn missing is a body not stored yet (retry later). Older bodies can be gone for good (pruned): deliver the newest
-      // run that projects and report the rest as a possible gap, so one dead body never blocks the read forever. Suffix projection is monotonic.
-      lost = true;
-      if (project_(indexes.length - 1).status === 'pending') {
-        // shortcut: a body missing for longer than this grace is treated as gone, not as capture lag; upgrade if capture can lag longer.
-        if (page[indexes.at(-1)].entry.completed_at > Date.now() - PENDING_BODY_GRACE_MS) return pending();
-        from = indexes.length;
-      } else {
-        let lo = 1; let hi = indexes.length - 1;
-        while (lo < hi) { const mid = (lo + hi) >> 1; if (project_(mid).status === 'pending') lo = mid + 1; else hi = mid; }
-        from = lo; projection = project_(from);
-      }
-    }
-    const host = harnessOf(item);
-    indexes.slice(from).forEach((index, position) => {
-      const { turn_start: storedStart, ...projected } = projection.turns[position];
-      turns[index] = {
-        ...publicTurnEntry(page[index].entry), ...projected, host,
-        turn_start: host === CODEX_HOST ? TURN_START_PROMPT : publicTurnStart(storedStart),
+  // A busy DB says nothing about which bodies exist: whichever lookup hits it, the whole read is retried.
+  const dbBusy = Symbol('db_busy');
+  try {
+    for (const [item, indexes] of groups) {
+      const project_ = (from) => {
+        const found = readCompletedPairProjection({
+          ...(dbPath === undefined ? {} : { dbPath }), sessionId: item.sessionId, projectRoot: project,
+          expectedPairs: indexes.slice(from).map((index) => { const { origin_sha256, user_sha256, assistant_sha256 } = page[index].entry; return { origin_sha256, user_sha256, assistant_sha256 }; }),
+          fullBodies: true,
+        });
+        if (found.reason === 'db_busy') throw dbBusy;
+        return found;
       };
-    });
+      let from = 0;
+      let projection = project_(0);
+      if (projection.status === 'pending') {
+        // The newest turn missing is a body not stored yet (retry later). Older bodies can be gone for good (pruned): deliver the newest
+        // run that projects and report the rest as a possible gap, so one dead body never blocks the read forever. Suffix projection is monotonic.
+        lost = true;
+        if (project_(indexes.length - 1).status === 'pending') {
+          // shortcut: a body missing for longer than this grace is treated as gone, not as capture lag; upgrade if capture can lag longer.
+          if (page[indexes.at(-1)].entry.completed_at > Date.now() - PENDING_BODY_GRACE_MS) return pending();
+          from = indexes.length;
+        } else {
+          let lo = 1; let hi = indexes.length - 1;
+          while (lo < hi) { const mid = (lo + hi) >> 1; if (project_(mid).status === 'pending') lo = mid + 1; else hi = mid; }
+          from = lo; projection = project_(from);
+        }
+      }
+      const host = harnessOf(item);
+      indexes.slice(from).forEach((index, position) => {
+        const { turn_start: storedStart, ...projected } = projection.turns[position];
+        turns[index] = {
+          ...publicTurnEntry(page[index].entry), ...projected, host,
+          turn_start: host === CODEX_HOST ? TURN_START_PROMPT : publicTurnStart(storedStart),
+        };
+      });
+    }
+  } catch (error) {
+    if (error === dbBusy) return pending();
+    throw error;
   }
   return base({ ...header, historyTruncated: header.historyTruncated || lost, turns: turns.filter(Boolean) });
 }

@@ -46,6 +46,8 @@ hashのfreshness照合と本文上限を所有する。Observer用に別のDB解
 | project不一致 | 固定code付きhard failure |
 | I/O/query失敗 | 固定code付きhard failure |
 
+**2026-12-28追補（0.27.3）:** busy待ち（`DB_BUSY_TIMEOUT_MS`、5秒）を超えた`SQLITE_BUSY`は、I/O/query失敗ではなく`projection_pending`（内部reason `db_busy`）にする。本文もcursorも返さないのでstale成功にはならず、次のpollで同じ位置から読み直せる。他のI/O/query失敗はhard failureのまま。
+
 `projection_pending`は成功したdeltaではない。Observerはretryできるが、through cursorを保存済みcursorへ
 昇格させてはならない。
 
