@@ -32,7 +32,7 @@ import { backfillBodies, logBackfill } from './turn-backfill.mjs';
 import { backfillDetails, buildTurnTuples } from './detail-backfill.mjs';
 import { exitInsideL1Summarizer, inL1Summarizer } from './l1-recursion-guard.mjs';
 import { resolveMergeTarget } from './session-merger.mjs';
-import { markForkSessionFromEnv } from './session-kind.mjs';
+import { cloneIdentityFromEnv, markForkSessionFromEnv, registerCloneSession, resolveCloneIdentity } from './session-kind.mjs';
 import { writeSessionState } from './state-file.mjs';
 import { L2_WINDOW, countDistinctBodyTurns, logL1RawFallback, pickOldestUnsummarizedTurn, runLazyL1Step } from './l1-step.mjs';
 
@@ -212,24 +212,32 @@ async function processStop() {
   if (!session_id) throw new Error('Missing session_id in Stop payload');
   failureContext = { session_id, transcript_path };
 
+  cloneIdentityFromEnv(process.env); // 不正な clone の印は、何かを書く前に失敗させる
+  const db = getDb();
+  // 分身席は本席の引き継ぎ・受領控え・monitor・tasks.json に触れない。
+  const clone = resolveCloneIdentity(db, session_id, process.env);
+  if (clone) {
+    const label = registerCloneSession(db, session_id, clone);
+    if (label !== 'marked') throw new Error(`E_CLONE_SESSION_CONFLICT: ${label}`);
+  }
+
   // 自動圧縮を止めた後、道具を呼ばずにターンが終わった。続ける作業が無いので、引き継ぎの記録を取り下げる (ADR 0033)。
-  completeClaudeTurnWithoutHandoff({ sessionId: session_id });
+  if (!clone) completeClaudeTurnWithoutHandoff({ sessionId: session_id });
   // Claude Desktop から始まった会話の後継が、ターンを終えた。Desktop へ移して開く process を起動する。
   // 失敗しても、会話の保存は続ける。
-  try { await requestClaudeDesktopOpen({ sessionId: session_id, transcriptPath: transcript_path }); }
+  try { if (!clone) await requestClaudeDesktopOpen({ sessionId: session_id, transcriptPath: transcript_path }); }
   catch (err) { process.stderr.write(`[auto-handoff] desktop open: ${err instanceof Error ? err.message : 'unknown'}\n`); }
 
   // VSCode で開かれたプロジェクトに .vscode/tasks.json を自動プロビジョニングする。
   // 2 回目以降は冪等性チェックで即 return するので毎ターン走っても安全。
   // 失敗しても主処理は継続させるため try/catch でラップ。
   try {
-    ensureMonitorTaskFile({ cwd, env: process.env });
+    if (!clone) ensureMonitorTaskFile({ cwd, env: process.env });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'unknown';
     process.stderr.write(`[vscode-task] ${msg}\n`);
   }
 
-  const db = getDb();
   // 本文より先に fork の印を付ける (SessionStart が走らなかった fork も、ここで印が付く)。
   markForkSessionFromEnv(db, session_id, cwd ?? process.cwd(), process.env);
   // merge target 解決: 入力 session が既に合流済みなら target = 合流先
@@ -258,7 +266,7 @@ async function processStop() {
 
   // Stop hook 時点で state ファイルを更新 → token-monitor の「アクティブ行」判定が
   // アシスタント応答終了時刻まで追従する
-  writeSessionState({
+  if (!clone) writeSessionState({
     sessionId: session_id,
     projectPath: cwd ?? process.cwd(),
     transcriptPath: transcript_path ?? null,
@@ -284,7 +292,7 @@ async function processStop() {
   // 移っている時（Claude Desktop）は、移った先へ付け替える。付け替えないと、移った先の project の
   // 過去の会話にも Observer feed にも、この会話が出ない。
   const hostAdapter = hostAdapterForSessionId(session_id);
-  const relocatedProjectPath = hostAdapter.host === CLAUDE_HOST ? readClaudeRelocatedCwd(transcript_path) : null;
+  const relocatedProjectPath = !clone && hostAdapter.host === CLAUDE_HOST ? readClaudeRelocatedCwd(transcript_path) : null;
   const completionProjectPath = relocatedProjectPath ?? hostAdapter.completionProjectPath({
     cwd: cwd ?? process.cwd(),
     env: process.env,
@@ -327,7 +335,7 @@ async function processStop() {
   // 過去のStopでDBだけ回収済みだったpairもreceipt storeの冪等性で穴埋めする。
   // receipt failure は Stop hook の failure として上位へ伝播させる。L1/L3/usage は
   // receipt 後の派生処理なので、そこで失敗しても completed pair を取り消さない。
-  publishCapturedClaudeCompletionReceipts(db, {
+  if (!clone) publishCapturedClaudeCompletionReceipts(db, {
     target,
     origin,
     turnNumbers: backfill.turnNumbers,
@@ -345,13 +353,13 @@ async function processStop() {
     now,
   });
 
-  runLazyL1Step(db, target, cwd ?? process.cwd(), { host: hostAdapter.host });
+  runLazyL1Step(db, target, clone?.projectPath ?? cwd ?? process.cwd(), { host: hostAdapter.host });
 
   // monitor の fallback 用に、Stop 完了時点で確定している usage を state ファイルにも
   // 保存する。通常表示はライブ transcript を優先し、読めない時だけ snapshot を使う。
   // 取得失敗は致命ではないので try/catch で握る（stderr には出す）。
   try {
-    const usage = transcript_path ? readLatestUsage(transcript_path) : null;
+    const usage = transcript_path && !clone ? readLatestUsage(transcript_path) : null;
     if (usage) {
       writeSessionState({
         sessionId: session_id,

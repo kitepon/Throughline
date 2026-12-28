@@ -15,6 +15,8 @@
  * 出力: 指定時刻のターン（または範囲内の全ターン）の L2 (bodies) + L3 (details)
  *       を人間可読なテキストで stdout に出力する。
  *
+ * 分身席 (clone) の記録は `--clone <id> [時刻] [--project <path>]` でだけ読める。時刻を省くと全ターン。
+ *
  * 注意:
  *   - 現在の作業ディレクトリ（cwd）のプロジェクトに属するターンのみを対象にする
  *   - session_id は merge chain 解決後の合流先（target）を使う
@@ -22,7 +24,9 @@
  */
 
 import { getDb } from './db.mjs';
+import { isAbsolute } from 'node:path';
 import { DETAIL_KIND, DETAIL_KIND_VALUES } from './constants.mjs';
+import { cloneIdentityFromEnv } from './session-kind.mjs';
 
 function parseTimeArg(arg) {
   const m = String(arg || '')
@@ -86,31 +90,67 @@ function formatTime(unixMs) {
   return `${hh}:${mm}:${ss}`;
 }
 
+/** `--clone <id> [時刻] [--project <path>]`。--project を省くと、分身席の中では本席の project、外では cwd。 */
+function parseCloneArgs(args) {
+  const out = { cloneId: null, projectPath: null, time: undefined };
+  for (let i = 0; i < args.length; i++) {
+    const item = args[i];
+    if (item === '--clone' || item === '--project') {
+      const value = args[++i]?.trim();
+      if (!value || value.startsWith('-')) throw new Error(`${item} に値がありません`);
+      if (item === '--clone') out.cloneId = value;
+      else if (isAbsolute(value)) out.projectPath = value;
+      else throw new Error('--project は絶対パスで指定してください');
+    } else if (item.startsWith('-') || out.time !== undefined) {
+      throw new Error(`不明な引数: ${item}`);
+    } else {
+      out.time = item;
+    }
+  }
+  out.projectPath ??= cloneIdentityFromEnv(process.env)?.projectPath ?? process.cwd();
+  return out;
+}
+
 /**
  * コアロジック。bin/throughline.mjs などから直接呼び出せるよう、
  * process.argv ではなく引数配列を受け取る。
  * @param {string[]} args
  */
 export function run(args) {
-  const arg = args[0];
-  if (!arg) {
+  let clone = null;
+  let arg = args[0];
+  if (args.includes('--clone')) {
+    try {
+      clone = parseCloneArgs(args);
+    } catch (err) {
+      process.stderr.write(`[sc-detail] ${err.message}\n`);
+      process.exit(1);
+    }
+    arg = clone.time;
+  }
+  if (!clone && !arg) {
     process.stderr.write(
       '使い方: throughline detail <HH:MM:SS>\n' +
         '       throughline detail <HH:MM:SS>-<HH:MM:SS>\n' +
         '       throughline detail <YYYY-MM-DD>T<HH:MM:SS>\n' +
+        '       throughline detail --clone <id> [<時刻>] [--project <path>]\n' +
         '日付を省くと、今日から遡って、その時刻のターンがある最も新しい日を探します。\n',
     );
     process.exit(1);
   }
 
-  const spec = parseDetailArg(arg);
-  if (!spec) {
+  const spec = arg === undefined ? null : parseDetailArg(arg);
+  if (arg !== undefined && !spec) {
     process.stderr.write(`[sc-detail] 時刻フォーマットが無効: ${arg}\n`);
     process.exit(1);
   }
 
   const db = getDb();
-  const projectPath = process.cwd();
+  const projectPath = clone?.projectPath ?? process.cwd();
+  // 本席の detail は分身の記録を混ぜない。--clone はその分身だけを読む。
+  const kindFilter = clone ? "AND s.session_kind = 'clone' AND s.clone_id = ?" : "AND s.session_kind IS NOT 'clone'";
+  const scope = clone ? [projectPath, clone.cloneId] : [projectPath];
+  const label = arg ?? `clone ${clone?.cloneId}`;
 
   // 指定時刻範囲内のターンを bodies から取得（project_path でフィルタ）
   // bodies と sessions を JOIN して同プロジェクトに絞る
@@ -118,15 +158,17 @@ export function run(args) {
     `SELECT b.session_id, b.origin_session_id, b.turn_number, b.role, b.text, b.created_at
      FROM bodies b
      JOIN sessions s ON s.session_id = b.session_id
-     WHERE lower(s.project_path) = lower(?)
+     WHERE lower(s.project_path) = lower(?) ${kindFilter}
        AND b.created_at BETWEEN ? AND ?
      ORDER BY b.created_at ASC, b.role ASC`,
   );
 
   let bodyRows = [];
-  if (spec.from.date) {
+  if (!spec) {
+    bodyRows = bodyStmt.all(...scope, 0, Number.MAX_SAFE_INTEGER);
+  } else if (spec.from.date) {
     const range = detailRangeOn(spec, new Date());
-    bodyRows = bodyStmt.all(projectPath, range.start, range.end);
+    bodyRows = bodyStmt.all(...scope, range.start, range.end);
   } else {
     // 日付の指定が無い時は、今日から1日ずつ遡り、最初にターンが見つかった日を対象にする。
     // この project の最古の本文より前までは探さない。
@@ -135,28 +177,28 @@ export function run(args) {
         `SELECT MIN(b.created_at) AS oldest
          FROM bodies b
          JOIN sessions s ON s.session_id = b.session_id
-         WHERE lower(s.project_path) = lower(?)`,
+         WHERE lower(s.project_path) = lower(?) ${kindFilter}`,
       )
-      .get(projectPath)?.oldest;
+      .get(...scope)?.oldest;
     const today = new Date();
     for (let back = 0; oldest != null; back += 1) {
       const day = new Date(today.getFullYear(), today.getMonth(), today.getDate() - back);
       const range = detailRangeOn(spec, day);
       if (range.end < oldest) break;
-      bodyRows = bodyStmt.all(projectPath, range.start, range.end);
+      bodyRows = bodyStmt.all(...scope, range.start, range.end);
       if (bodyRows.length > 0) break;
     }
   }
 
   if (bodyRows.length === 0) {
     process.stdout.write(
-      `## Throughline /sc-detail\n\n指定時刻 ${arg} に該当するターンが見つかりませんでした。\n`,
+      `## Throughline /sc-detail\n\n指定時刻 ${label} に該当するターンが見つかりませんでした。\n`,
     );
     process.exit(0);
   }
   // 今日以外の日のターンを返す時は、どの日のターンかを明示する
   const foundDate = formatDate(bodyRows[0].created_at);
-  const dateNote = !spec.from.date && foundDate !== formatDate(Date.now()) ? `（${foundDate}）` : '';
+  const dateNote = !spec?.from.date && foundDate !== formatDate(Date.now()) ? `（${foundDate}）` : '';
 
   // ターン単位でグルーピング（同じ session_id + origin + turn_number）
   const turnKeys = new Set();
@@ -166,7 +208,7 @@ export function run(args) {
 
   const lines = [];
   lines.push('## Throughline /sc-detail');
-  lines.push(`指定時刻: ${arg}${dateNote}  対象ターン数: ${turnKeys.size}`);
+  lines.push(`指定時刻: ${label}${dateNote}  対象ターン数: ${turnKeys.size}`);
   lines.push('');
 
   // L2 を時刻順に出力

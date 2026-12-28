@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { dirname, isAbsolute, join } from 'node:path';
 import { appStateRoot } from './storage-roots.mjs';
 import { listCodexThreadCandidates, normalizeCodexProjectPath, isCodexProjectOrDescendant, rolloutStatOf } from './codex-thread-index.mjs';
+import { isCloneWorkspaceDescendant } from './session-kind.mjs';
 import { CodexTailFallback, parseCodexRolloutFile } from './codex-rollout-memory.mjs';
 import { fdAnchors } from './codex-capture-cursor.mjs';
 import { hashAuditorBody } from './body-digest.mjs';
@@ -202,7 +203,10 @@ function claudeCandidates(projectPath, receiptOptions) {
 function codexCandidates(projectPath, codexHome, env) {
   const metaPath = sessionMetaCachePath(env);
   const meta = readSessionMetaCache(metaPath);
-  const items = listCodexThreadCandidates({ codexHome, projectPath, limit: Number.MAX_SAFE_INTEGER, sessionMetaCache: meta });
+  const projectKey = normalizeCodexProjectPath(projectPath);
+  // Clone rollouts are not the seat's own turns; dropped before the cache step so they are never kept or parsed.
+  const items = listCodexThreadCandidates({ codexHome, projectPath, limit: Number.MAX_SAFE_INTEGER, sessionMetaCache: meta })
+    .filter((item) => !isCloneWorkspaceDescendant(normalizeCodexProjectPath(item.cwd), projectKey));
   if (meta.dirty) writeJsonAtomic(metaPath, { schema: SESSION_META_CACHE_SCHEMA, entries: Object.fromEntries(meta.entries) });
   if (items.length === 0) return [];
   const chainPath = rolloutChainCachePath(sha256(projectPath), env);
@@ -399,7 +403,7 @@ export function createObserverCheckCatalog({ codexHome, receiptOptions, cachePat
       const key = normalizeCodexProjectPath(project);
       const candidates = claudeCandidates(project, receiptOptions).map(checkSummary);
       for (const item of items) {
-        if (!isCodexProjectOrDescendant(item.projectKey, key)) continue;
+        if (!isCodexProjectOrDescendant(item.projectKey, key) || isCloneWorkspaceDescendant(item.projectKey, key)) continue;
         if (!parsed.has(item.rolloutPath)) {
           try {
             const { entry, changed } = checkRollout(item, stored.get(item.rolloutPath));
@@ -425,7 +429,7 @@ export function createObserverCheckCatalog({ codexHome, receiptOptions, cachePat
 
 /**
  * Summarizes the rollout as it was at discovery. Appends made since are left for the next request; any other
- * change, a short read or a corrupt line fails.
+ * change or a short read fails. A corrupt line is skipped like codexCandidates does, and never resumed past.
  */
 function checkRollout(item, found) {
   const before = pathRolloutStat(item.rolloutPath);
@@ -443,17 +447,17 @@ function checkRollout(item, found) {
     const fdAfter = rolloutStatOf(fstatSync(fd, { bigint: true }));
     const after = pathRolloutStat(item.rolloutPath);
     const grew = fdAfter[2] > maxBytes || after[2] > maxBytes;
-    if (parsed.shortRead || !isAppendOnly(fdBefore, fdAfter) || !isAppendOnly(fdAfter, after) ||
-      parsed.stats.terminatedCorruptRows > 0) {
-      throw new Error('observer check source changed or corrupt');
+    if (parsed.shortRead || !isAppendOnly(fdBefore, fdAfter) || !isAppendOnly(fdAfter, after)) {
+      throw new Error('observer check source changed');
     }
+    const resumable = parsed.stats.terminatedCorruptRows > 0 ? null : boundary;
     const entry = {
       id: item.id, stat: grew ? null : item.rolloutStat,
       summary: checkSummary(codexCandidateFromChain(item, chain)),
-      boundary: boundary && {
-        offset: boundary.offset, ino: boundary.ino, headSha256: boundary.headSha256, tailSha256: boundary.tailSha256,
-        taskStarted: boundary.taskStarted,
-        chain: chain.slice(0, boundary.chainLength).map((row) => [row.user_sha256, row.assistant_sha256, row.completed_at, row.source_sha256]),
+      boundary: resumable && {
+        offset: resumable.offset, ino: resumable.ino, headSha256: resumable.headSha256, tailSha256: resumable.tailSha256,
+        taskStarted: resumable.taskStarted,
+        chain: chain.slice(0, resumable.chainLength).map((row) => [row.user_sha256, row.assistant_sha256, row.completed_at, row.source_sha256]),
       },
     };
     if (hit && isIdlePoll(hit, entry, hit.summary.prefix, entry.summary.prefix)) return { entry: hit, changed: false };

@@ -63,13 +63,11 @@ test('check catalog fingerprints content changes and binds empty sources to each
   } finally { catalog?.close(); fs.rmSync(box.root, { recursive: true, force: true }); }
 });
 
-test('check catalog rejects corrupt matching source and discovery without project identity', () => {
+test('check catalog rejects discovery without project identity', () => {
   const box = fixture(); let catalog;
   try {
     const path = box.rollout('1', box.project);
-    fs.appendFileSync(path, '{broken\n');
-    catalog = createObserverCheckCatalog(box); assert.throws(() => catalog.read(box.project), /corrupt/);
-    catalog.close(); fs.writeFileSync(path, '{}\n');
+    catalog = createObserverCheckCatalog(box); catalog.close(); fs.writeFileSync(path, '{}\n');
     assert.throws(() => createObserverCheckCatalog(box), /project unavailable/);
   } finally { catalog?.close(); fs.rmSync(box.root, { recursive: true, force: true }); }
 });
@@ -173,14 +171,44 @@ test('check catalog parses only past the last boundary, writes nothing on an idl
   } finally { t.mock.restoreAll(); syncBuiltinESMExports(); fs.rmSync(box.root, { recursive: true, force: true }); }
 });
 
-test('check catalog fails on a corrupt terminated line even while the rollout grows', () => {
+test('check catalog skips a corrupt terminated line, caches without a boundary and re-parses a later append from 0', (t) => {
   const box = fixture();
   try {
     const path = box.rollout('1', box.project);
+    const clean = check(box, { cachePath: null });
     fs.appendFileSync(path, '{broken\n');
-    const catalog = createObserverCheckCatalog(box);
+    assert.deepEqual(check(box), clean);
+    assert.notEqual(readCache(box).stat, null);
+    assert.equal(readCache(box).boundary, null);
+
+    const open = fs.openSync; let rolloutReads = 0;
+    t.mock.method(fs, 'openSync', (file, ...args) => { if (file === path) rolloutReads++; return open(file, ...args); });
+    syncBuiltinESMExports();
+    assert.deepEqual(check(box), clean);
+    t.mock.restoreAll(); syncBuiltinESMExports();
+    assert.equal(rolloutReads, 0);
+
     fs.appendFileSync(path, turn('second', 'two', '01'));
-    try { assert.throws(() => catalog.read(box.project), /corrupt/); } finally { catalog.close(); }
+    const next = check(box);
+    assert.notEqual(next.fingerprint, clean.fingerprint);
+    assert.deepEqual(next, check(box, { cachePath: null }));
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); fs.rmSync(box.root, { recursive: true, force: true }); }
+});
+
+test('check catalog excludes clone workspaces only under work/.clones/<id>', () => {
+  const box = fixture();
+  try {
+    box.rollout('1', box.project);
+    const main = check(box, { cachePath: null });
+    const clone = join(box.project, 'work', '.clones', 'c1');
+    const other = join(box.project, 'foo', '.clones', 'bar');
+    fs.mkdirSync(clone, { recursive: true }); fs.mkdirSync(other, { recursive: true });
+    box.rollout('2', clone, 'clone answer');
+    assert.deepEqual(check(box, { cachePath: null }), main);
+    fs.rmSync(clone, { recursive: true });
+    assert.deepEqual(check(box, { cachePath: null }), main);
+    box.rollout('3', other, 'standalone answer');
+    assert.notEqual(check(box, { cachePath: null }).fingerprint, main.fingerprint);
   } finally { fs.rmSync(box.root, { recursive: true, force: true }); }
 });
 
@@ -205,8 +233,7 @@ test('check catalog accepts a quiescent rollout with a cut last line, caches it 
       assert.equal(rolloutReads, 0);
 
       fs.appendFileSync(path, glued ? next : next.slice(20));
-      if (glued) assert.throws(() => check(box), /corrupt/);
-      else assert.deepEqual(check(box), check(box, { cachePath: null }));
+      assert.deepEqual(check(box), check(box, { cachePath: null }));
     } finally { t.mock.restoreAll(); syncBuiltinESMExports(); fs.rmSync(box.root, { recursive: true, force: true }); }
   }
 });

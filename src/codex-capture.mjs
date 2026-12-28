@@ -4,7 +4,7 @@ import { readCodexHandoffState } from './hosts/codex-handoff-state.mjs';
 import { sameProjectPath } from './project-path.mjs';
 import { isAbsolute } from 'node:path';
 import { defaultCodexHome, findCodexThreadCandidate } from './codex-thread-index.mjs';
-import { markForkSession } from './session-kind.mjs';
+import { markCloneSession, markForkSession, resolveCloneIdentity } from './session-kind.mjs';
 import {
   CODEX_SESSION_PREFIX,
   buildCodexThroughlineSessionId,
@@ -28,6 +28,7 @@ export function captureCodexRolloutToDb(
     projectPath = process.cwd(),
     now = Date.now(),
     fork = null,
+    clone = null,
     rolloutPathHint = null,
     hintCodexHome = undefined,
   } = {},
@@ -69,7 +70,7 @@ export function captureCodexRolloutToDb(
   const sessionId = buildCodexThroughlineSessionId(candidate.id);
   for (let attempt = 0; ; attempt++) {
     try {
-      return captureParsedRollout(db, { candidate, sessionId, projectPath, now, fork, allowCursor: attempt === 0 });
+      return captureParsedRollout(db, { candidate, sessionId, projectPath, now, fork, clone, allowCursor: attempt === 0 });
     } catch (err) {
       // Another capture moved the cursor between our read and our commit: redo this one without it.
       if (!(err instanceof StaleCursor) || attempt > 0) throw err;
@@ -79,7 +80,7 @@ export function captureCodexRolloutToDb(
 
 class StaleCursor extends Error {}
 
-function captureParsedRollout(db, { candidate, sessionId, projectPath, now, fork, allowCursor }) {
+function captureParsedRollout(db, { candidate, sessionId, projectPath, now, fork, clone, allowCursor }) {
   let cursor = allowCursor ? readValidCursor(db, sessionId, candidate.rolloutPath) : null;
   let parsed = null;
   if (cursor) {
@@ -101,9 +102,12 @@ function captureParsedRollout(db, { candidate, sessionId, projectPath, now, fork
   let detailSync = null;
   let forkLabel = null;
   let wanted = null;
+  let identity = null;
   db.exec('BEGIN IMMEDIATE');
   try {
     if (cursor && !sameCursorRow(readCursorRow(db, sessionId), cursor.row)) throw new StaleCursor();
+    // 分身席は rollout の cwd (分身の作業場) ではなく本席の project に登録する。
+    identity = clone ?? resolveCloneIdentity(db, sessionId, {});
     db.prepare(
       `INSERT INTO sessions (session_id, project_path, status, created_at, updated_at)
        VALUES (?, ?, 'active', ?, ?)
@@ -111,7 +115,11 @@ function captureParsedRollout(db, { candidate, sessionId, projectPath, now, fork
          project_path = excluded.project_path,
          status = 'active',
          updated_at = excluded.updated_at`,
-    ).run(sessionId, candidate.cwd ?? projectPath, now, now);
+    ).run(sessionId, identity?.projectPath ?? candidate.cwd ?? projectPath, now, now);
+    if (identity) {
+      const label = markCloneSession(db, sessionId, identity);
+      if (label !== 'marked') throw new Error(`E_CLONE_SESSION_CONFLICT: ${label}`);
+    }
     // fork の席の環境と、Codex が fork の rollout に書く forked_from_id の両方がそろう時だけ印を付ける。
     // 環境だけだと別の thread を取り違え得る。forked_from_id だけだと利用者の普通の fork まで外れる。
     forkLabel = !fork ? null : candidate.forkedFromId ? markForkSession(db, sessionId, fork) : 'not_fork_rollout';
@@ -146,7 +154,8 @@ function captureParsedRollout(db, { candidate, sessionId, projectPath, now, fork
     sourceAgent: 'codex',
     threadId: candidate.id,
     sessionId,
-    projectPath: candidate.cwd ?? projectPath,
+    projectPath: identity?.projectPath ?? candidate.cwd ?? projectPath,
+    ...(identity ? { cloneId: identity.cloneId } : {}),
     rolloutPath: candidate.rolloutPath,
     capturedTurns: base.activeTurns + parsed.activeTurnCount,
     capturedRows: base.bodyRows + rows.length,

@@ -10,6 +10,16 @@ shipped to npm but were not individually tagged on GitHub.
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-28
+
+### Added
+
+- BellTeam seat clone isolation: with `THROUGHLINE_SESSION_KIND=clone`, `THROUGHLINE_CLONE_ID` and `THROUGHLINE_PROJECT_PATH`, records are filed under the seat's project and kept out of its automatic memory and Observer feed. Read them with `throughline detail --clone <id>`. Schema v15 adds `sessions.clone_id`. Launch clones only on hosts running 0.28.0 or later.
+
+### Fixed
+
+- `observer-check` no longer fails on every poll for a Codex rollout with a corrupt line that ends with a newline. It evaluates the completed turns, as `observer-read` already does.
+
 ## [0.27.3] - 2026-12-28
 
 ### Fixed
@@ -3152,7 +3162,8 @@ two attempts, instrument first instead of patching again.
 
 ---
 
-[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.27.3...HEAD
+[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.28.0...HEAD
+[0.28.0]: https://github.com/kitepon/Throughline/compare/v0.27.3...v0.28.0
 [0.27.3]: https://github.com/kitepon/Throughline/compare/v0.27.2...v0.27.3
 [0.27.2]: https://github.com/kitepon/Throughline/compare/v0.27.1...v0.27.2
 [0.27.1]: https://github.com/kitepon/Throughline/compare/v0.27.0...v0.27.1

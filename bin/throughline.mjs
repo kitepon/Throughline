@@ -12,6 +12,7 @@
  *   throughline pre-tool-use  # PreToolUse hook (Claude Code から呼ばれる。自動継続: 旧い会話を止める)
  *   throughline claude-forward-wait # Stop hook (Claude Code から呼ばれる。自動継続: 引き継ぎ前の会話へ届いた入力を後継へ届ける)
  *   throughline detail [<日付>T]<時刻> # L2+L3 詳細取得 (Claude が Bash 経由で呼ぶ想定)
+ *   throughline detail --clone <id> [<時刻>] [--project <path>] # 分身席の記録
  *   throughline recall --l2|--l1 # 注入案内から辿る pull 用 read-only 記憶取得
  *   throughline handoff-preview # Codex-facing throughline_handoff JSON preview
  *   throughline handoff-context (--session <id> | --project <path>) --json # Read-only inheritance context JSON
@@ -374,6 +375,8 @@ Usage:
                               Read-only memory pull that the injected guidance points to
   throughline detail <time>     Retrieve L2+L3 detail for a turn (e.g. 14:23:05, 14:23-14:30,
                                 or 2026-10-04T14:23:05 for a turn on another day)
+  throughline detail --clone <id> [<time>] [--project <path>]
+                              The same for one seat clone (all its turns without <time>)
   throughline handoff-preview   Print Codex-facing throughline_handoff JSON
   throughline handoff-context (--session <id> | --project <path>) --json
                               Print the exact inheritance context without

@@ -14,7 +14,7 @@
  */
 
 import { sameProjectPath } from './project-path.mjs';
-import { isForkSession } from './session-kind.mjs';
+import { readSessionKind } from './session-kind.mjs';
 
 const MAX_CHAIN_DEPTH = 10;
 
@@ -88,10 +88,11 @@ export function mergeSpecificPredecessor(db, { newSessionId, predecessorId, now 
       db.exec('COMMIT');
       return { merged: false, skipReason: 'already_merged' };
     }
-    // read-only fork は main の記録を取らず、main へも合流しない。
-    if (isForkSession(db, predecessorId) || isForkSession(db, newSessionId)) {
+    // read-only fork と clone は main の記録を取らず、main へも合流しない。
+    const isolated = readSessionKind(db, predecessorId) ?? readSessionKind(db, newSessionId);
+    if (isolated) {
       db.exec('COMMIT');
-      return { merged: false, skipReason: 'fork_session' };
+      return { merged: false, skipReason: `${isolated.kind}_session` };
     }
 
     const self = db

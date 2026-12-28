@@ -18,7 +18,7 @@ import { backfillBodies, deriveTranscriptPath, logBackfill } from './turn-backfi
 import { buildBudgetedResumeContext, buildAutoContinuationContext } from './resume-context.mjs';
 import { acceptClaudeAutoContinuation, findClaudeAutoContinuationSource } from './claude-auto-handoff.mjs';
 import { readAllSessionStates } from './state-file.mjs';
-import { isForkSession } from './session-kind.mjs';
+import { isIsolatedSession } from './session-kind.mjs';
 
 /**
  * @param {import('node:sqlite').DatabaseSync} db
@@ -35,8 +35,8 @@ import { isForkSession } from './session-kind.mjs';
  * }}
  */
 export function executeFirstPromptHandoff(db, { sessionId, projectPath, now = Date.now(), prompt = null }) {
-  // fork は main の pending/baton/自動継続を消費しない (main の後継のために残す)。
-  const pending = isForkSession(db, sessionId) ? null : consumePendingHandoff(db, { sessionId });
+  // fork と clone は main の pending/baton/自動継続を消費しない (main の後継のために残す)。
+  const pending = isIsolatedSession(db, sessionId) ? null : consumePendingHandoff(db, { sessionId });
   if (!pending) {
     return {
       attempted: false,

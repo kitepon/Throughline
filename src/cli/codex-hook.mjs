@@ -1,6 +1,6 @@
 import { recordRuntimeErrorBestEffort, resolveRecoveredRuntimeErrorBestEffort } from '../runtime-error-store.mjs';
 import { logHookFailure } from '../hook-failure-log.mjs';
-import { forkIdentityFromEnv } from '../session-kind.mjs';
+import { cloneIdentityFromEnv, forkIdentityFromEnv, resolveCloneIdentity } from '../session-kind.mjs';
 import { codexHome as resolveCodexHome } from '../host-homes.mjs';
 
 function parseArgs(argv) {
@@ -108,6 +108,7 @@ async function captureCodexHookSession({
     };
   }
 
+  const envClone = cloneIdentityFromEnv(env); // 不正な clone の印は、何かを書く前に失敗させる
   const [
     { getDb },
     { captureCodexRolloutToDb },
@@ -151,9 +152,10 @@ async function captureCodexHookSession({
     codexHomeFromTranscriptPath(payload.transcript_path ?? payload.transcriptPath) ??
     undefined;
 
+  const clone = resolveCloneIdentity(actualDb, `codex:${identity.codexThreadId}`, env);
   const ensureTask = ensureMonitorTask ?? ensureMonitorTaskFile;
   try {
-    ensureTask({ cwd: projectPath, env });
+    if (!clone) ensureTask({ cwd: projectPath, env });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'unknown';
     process.stderr.write(`[codex-hook:vscode-task] ${msg}\n`);
@@ -164,6 +166,7 @@ async function captureCodexHookSession({
     codexHome,
     projectPath,
     fork: forkIdentityFromEnv(env),
+    clone: envClone,
     rolloutPathHint: payload.transcript_path ?? payload.transcriptPath ?? null,
     // The payload names the rollout, so it cannot also name the home that vouches for it.
     hintCodexHome: args.codexHome ?? resolveCodexHome(env),
@@ -187,7 +190,7 @@ async function captureCodexHookSession({
   const usage = (buildMonitorUsage ?? buildCodexMonitorUsage)(captured.rolloutPath, captured.parsedRollout);
   let monitorState = null;
   try {
-    monitorState = {
+    monitorState = clone ? null : {
       sessionId: captured.sessionId,
       host: 'codex',
       projectPath: captured.projectPath ?? projectPath,
@@ -196,7 +199,7 @@ async function captureCodexHookSession({
       pid: process.pid,
       usage,
     };
-    (writeMonitorState ?? writeSessionState)(monitorState);
+    if (monitorState) (writeMonitorState ?? writeSessionState)(monitorState);
   } catch (err) {
     monitorState = null;
     const msg = err instanceof Error ? err.message : 'unknown';
