@@ -3,6 +3,7 @@ import { CLAUDE_HOST, CODEX_HOST } from './hosts/identity.mjs';
 import { buildHandoffRecord, N_RECENT_L2 } from './handoff-record.mjs';
 import { sameProjectPath } from './project-path.mjs';
 import { estimateTokens } from './token-estimator.mjs';
+import { mainSessionFilter } from './session-kind.mjs';
 
 export const DEFAULT_TRIM_KEEP_RECENT = N_RECENT_L2;
 export const DEFAULT_TRIM_PREVIEW_MAX_CHARS = 1_500;
@@ -37,6 +38,7 @@ export function findLatestSessionIdForProject(db, projectPath) {
       .prepare(
         `SELECT session_id, project_path
          FROM sessions
+         WHERE 1 = 1 ${mainSessionFilter(db)}
          ORDER BY updated_at DESC`,
       )
       .all();

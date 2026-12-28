@@ -34,7 +34,9 @@ import { appendBoundedLog } from './bounded-log.mjs';
 import { getDb } from './db.mjs';
 import { writeBaton } from './baton.mjs';
 import { executeFirstPromptHandoff } from './handoff-executor.mjs';
-import { forkIdentityFromEnv, markForkSessionFromEnv } from './session-kind.mjs';
+import {
+  cloneIdentityFromEnv, forkIdentityFromEnv, markForkSessionFromEnv, registerCloneSession, resolveCloneIdentity,
+} from './session-kind.mjs';
 import { logDecision } from './decision-log.mjs';
 import { ensureMonitorTaskFile } from './vscode-task.mjs';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -163,6 +165,7 @@ export async function run() {
   const payload = parseHookPayload(raw, { env: process.env });
   const { session_id, cwd, prompt } = payload;
   const hostAdapter = hostAdapterForSessionId(session_id);
+  const envClone = cloneIdentityFromEnv(process.env); // 不正な clone の印は、何かを書く前に失敗させる
 
   // 引き継ぎ済みの Claude の会話へ届いた入力は、モデルを動かさずに止めて、後継の場所を返す (ADR 0062)。
   // 記録のファイルが無い会話（ほとんどの会話）では、何も読み込まずに先へ進む。
@@ -187,6 +190,16 @@ export async function run() {
       process.exit(0);
       return;
     }
+  }
+
+  // 分身席は本席の project に clone として登録するだけで、引き継ぎも baton も tasks.json も持たない。
+  // 分身には引き継ぎ記録が無いので、上の送り先の案内より後で足りる (案内は DB を開かない)。
+  const clone = session_id ? resolveCloneIdentity(getDb(), session_id, process.env) : envClone;
+  if (clone) {
+    const label = session_id ? registerCloneSession(getDb(), session_id, clone) : 'marked';
+    if (label !== 'marked') process.stderr.write(`[prompt-submit] clone session refused: ${label}\n`);
+    process.exit(0);
+    return;
   }
 
   // VSCode 新規プロジェクトへの tasks.json 自動プロビジョニング。

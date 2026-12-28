@@ -280,12 +280,13 @@ export function run(argv = [], {
     sessionId: result.sessionId,
     context: result.context,
     ...(recent ? { sessions: result.sessions } : {}),
-    ...(result.sessionKind ? { sessionKind: 'fork', forkId: result.sessionKind.forkId, parentSessionId: result.sessionKind.parentSessionId } : {}),
+    ...(result.sessionKind?.kind === 'clone' ? { sessionKind: 'clone', cloneId: result.sessionKind.cloneId }
+      : result.sessionKind ? { sessionKind: 'fork', forkId: result.sessionKind.forkId, parentSessionId: result.sessionKind.parentSessionId } : {}),
   })}\n`);
   return 0;
 }
 
-/** 明示 --session 読取の fork 印。main と DB 不在は null (出力を変えない)。 */
+/** 明示 --session 読取の fork / clone 印。main と DB 不在は null (出力を変えない)。 */
 export function readExplicitSessionKind(sessionId, {
   dbPath = join(dataRoot(), 'throughline.db'),
 } = {}) {

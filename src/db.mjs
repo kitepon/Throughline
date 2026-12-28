@@ -14,7 +14,7 @@ export const DB_BUSY_TIMEOUT_MS = 5_000;
 // WAL が checkpoint で巻き戻った後、次の書き込みでファイルをこの大きさまで切り詰める (ADR 0042)。
 // 既定 (-1) は切り詰めないので、一度膨らんだ WAL は中身が空でも元の大きさのまま残る。
 export const WAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
-export const CURRENT_VERSION = 14;
+export const CURRENT_VERSION = 15;
 
 let _db = null;
 
@@ -429,6 +429,11 @@ function applySchemaMigrations(db, version) {
 
   // v13 → v14: Codex capture cursor. Once per DB: index DDL inside a live hook holds the write lock too long.
   if (version < 14) createCaptureCursorSchema(db);
+
+  // v14 → v15: BellTeam の分身席 (session_kind = 'clone') の id。docs/architecture/clone-session-isolation.md
+  if (version < 15 && !db.prepare('PRAGMA table_info(sessions)').all().some((c) => c.name === 'clone_id')) {
+    db.exec('ALTER TABLE sessions ADD COLUMN clone_id TEXT');
+  }
 
   if (version < CURRENT_VERSION) {
     db.exec(`PRAGMA user_version = ${CURRENT_VERSION}`);

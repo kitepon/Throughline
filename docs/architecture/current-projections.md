@@ -6,6 +6,7 @@ source contract, independent state ownership and ACK transaction.
 
 Automatic latest/recent selection and remote handoff read main sessions only;
 fork sessions are explicit-read only. See [fork session isolation](fork-session-isolation.md).
+Seat clone sessions are excluded from automatic selectors and plain `detail`; they are read with `detail --clone <id>`, and auditor/caveat context also accept the clone's own workspace. See [clone session isolation](clone-session-isolation.md).
 
 対応ホストはClaude Code、Codex、Grok、Cursor、Antigravity CLIの5つで、公開CLIは`bin/throughline.mjs`が振り分ける（Antigravity CLIは`antigravity-hook stop`、設定は`~/.gemini/config/hooks.json`。[Antigravity取り込み](antigravity-capture.md)）。[全体索引](README.md)から本詳細を経て実file/関数へ辿れる。
 

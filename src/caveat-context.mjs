@@ -7,8 +7,8 @@ import {
   buildCompletedPairs,
   defaultAuditorContextDbPath,
   deriveAuditorFreshnessExpectation,
-  isSameProjectOrDescendant,
 } from './auditor-context.mjs';
+import { matchesSessionProject, readSessionProjectRow } from './session-kind.mjs';
 import { hashAuditorBody, normalizeAuditorBody } from './body-digest.mjs';
 
 export const CAVEAT_CONTEXT_SCHEMA = 'throughline.caveat_context.v1';
@@ -36,9 +36,9 @@ export function readCaveatContext({
     const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
     if (version < 9 || version > AUDITOR_CONTEXT_DB_SCHEMA_VERSION) return empty('schema_mismatch');
 
-    const session = db.prepare('SELECT project_path FROM sessions WHERE session_id = ?').get(sessionId);
+    const session = readSessionProjectRow(db, sessionId);
     if (!session) return empty('unavailable');
-    if (!isSameProjectOrDescendant(session.project_path, projectRoot)) return empty('session_mismatch');
+    if (!matchesSessionProject(session, projectRoot)) return empty('session_mismatch');
 
     const bodies = db.prepare(
       `SELECT id, origin_session_id, turn_number, role, text, created_at

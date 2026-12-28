@@ -9,7 +9,7 @@ test('v13→v14 migrationはcursor表とindexを作り、既にあっても通�
   await withIsolatedDb(async (db) => {
     const { migrateDefaultDb } = await import(`./db.mjs?migrate=${Date.now()}-${Math.random()}`);
     const check = () => {
-      assert.equal(db.prepare('PRAGMA user_version').get().user_version, 14);
+      assert.equal(db.prepare('PRAGMA user_version').get().user_version, 15);
       assert.ok(columnNames(db, 'codex_capture_cursor').includes('write_seq'));
       for (const name of ['idx_bodies_session_id', 'idx_details_session_id']) assert.ok(indexNames(db).includes(name), name);
     };
@@ -68,7 +68,7 @@ function indexNames(db) {
 test('schema v14は既存の記憶と自動継続の状態を保持する', async () => {
   await withIsolatedDb((db) => {
     const version = db.prepare('PRAGMA user_version').get();
-    assert.equal(version.user_version, 14);
+    assert.equal(version.user_version, 15);
 
     assert.deepEqual(columnNames(db, 'sessions'), [
       'session_id',
@@ -80,6 +80,7 @@ test('schema v14は既存の記憶と自動継続の状態を保持する', asyn
       'session_kind',
       'fork_id',
       'fork_parent_session_id',
+      'clone_id',
     ]);
     assert.deepEqual(columnNames(db, 'skeletons'), [
       'id',

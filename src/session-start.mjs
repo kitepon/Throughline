@@ -42,7 +42,9 @@ import { logHookFailure } from './hook-failure-log.mjs';
 import { readEnvSwitch } from './env-switch.mjs';
 import { CLAUDE_HOST, hostAdapterForSessionId, hostOfSessionId, NON_CLAUDE_SESSION_PREFIXES, parseHookPayload } from './hosts/index.mjs';
 import { executeFirstPromptHandoff } from './handoff-executor.mjs';
-import { mainSessionFilter, markForkSessionFromEnv } from './session-kind.mjs';
+import {
+  cloneIdentityFromEnv, mainSessionFilter, markForkSessionFromEnv, registerCloneSession, resolveCloneIdentity,
+} from './session-kind.mjs';
 
 const ENV_DISABLE_AUTO_HANDOFF = 'THROUGHLINE_DISABLE_AUTO_HANDOFF';
 
@@ -116,9 +118,29 @@ export async function run() {
 
   if (!session_id) throw new Error('Missing session_id in SessionStart payload');
 
+  cloneIdentityFromEnv(process.env); // 不正な clone の印は、何かを書く前に失敗させる
   const projectPath = cwd ?? process.cwd();
   const db = getDb();
   const now = Date.now();
+
+  // 分身席は本席の project に clone として登録するだけで、引き継ぎも tasks.json も持たない。
+  const clone = resolveCloneIdentity(db, session_id, process.env);
+  if (clone) {
+    const cloneLabel = registerCloneSession(db, session_id, clone, now);
+    logDecision({
+      ts: new Date(now).toISOString(),
+      phase: 'session-start',
+      source: source ?? null,
+      session_id,
+      project_path: clone.projectPath,
+      transcript_path: transcript_path ?? null,
+      clone_label: cloneLabel,
+      pending_registered: false,
+    });
+    if (cloneLabel !== 'marked') process.stderr.write(`[session-start] clone session refused: ${cloneLabel}\n`);
+    process.exit(0);
+    return;
+  }
 
   // 0. VSCode 用 tasks.json 自動プロビジョニング (冪等)
   try {

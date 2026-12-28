@@ -8,8 +8,11 @@ import { getLogicalTurnGroups } from './transcript-reader.mjs';
 import { hashAuditorBody, normalizeAuditorBody } from './body-digest.mjs';
 import { CURRENT_VERSION, DB_BUSY_TIMEOUT_MS, isSqliteBusy, settleFirstRead } from './db.mjs';
 import { dataRoot } from './storage-roots.mjs';
+import { canonicalProjectPath, isSameProjectOrDescendant } from './project-path.mjs';
+import { matchesSessionProject, readSessionProjectRow } from './session-kind.mjs';
 
 export { hashAuditorBody, normalizeAuditorBody } from './body-digest.mjs';
+export { isSameProjectOrDescendant };
 
 export const AUDITOR_CONTEXT_SCHEMA = 'throughline.auditor_context.v1';
 export const AUDITOR_CONTEXT_DB_SCHEMA_VERSION = CURRENT_VERSION;
@@ -96,15 +99,11 @@ export function readAuditorContext({
       });
     }
 
-    const session = db.prepare(
-      `SELECT session_id, project_path
-       FROM sessions
-       WHERE session_id = ?`,
-    ).get(sessionId);
+    const session = readSessionProjectRow(db, sessionId);
     if (!session) {
       return emptyResult('empty', 'session_not_found', { sessionId, projectRoot, recentTurns });
     }
-    if (!isSameProjectOrDescendant(session.project_path, projectRoot)) {
+    if (!matchesSessionProject(session, projectRoot)) {
       return emptyResult('session_mismatch', 'project_mismatch', { sessionId, projectRoot, recentTurns });
     }
 
@@ -204,9 +203,9 @@ export function readCompletedPairProjection({
     settleFirstRead(db);
     const version = Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0);
     if (version < 9 || version > AUDITOR_CONTEXT_DB_SCHEMA_VERSION) throw new AuditorContextError('E_AUDITOR_CONTEXT_SCHEMA', 'auditor context DB schema is unsupported');
-    const session = db.prepare('SELECT session_id, project_path FROM sessions WHERE session_id = ?').get(sessionId);
+    const session = readSessionProjectRow(db, sessionId);
     if (!session) return { status: 'pending', reason: 'session_not_found', turns: [] };
-    if (!isSameProjectOrDescendant(session.project_path, projectRoot)) throw new AuditorContextError('E_AUDITOR_CONTEXT_PROJECT', 'auditor context DB project does not match');
+    if (!matchesSessionProject(session, projectRoot)) throw new AuditorContextError('E_AUDITOR_CONTEXT_PROJECT', 'auditor context DB project does not match');
     // turn_start は schema v11 で足した列。migration 前の DB では全ターンを unknown にする。
     const withTurnStart = fullBodies &&
       db.prepare('PRAGMA table_info(bodies)').all().some((column) => column.name === 'turn_start');
@@ -372,38 +371,6 @@ function emptyResult(status, reason, { sessionId, projectRoot, recentTurns, dbSc
       ...(Number.isInteger(dbSchemaVersion) ? { dbSchemaVersion } : {}),
     },
   };
-}
-
-function canonicalProjectPath(value) {
-  const raw = String(value ?? '');
-  if (/^[A-Za-z]:[\\/]/.test(raw)) {
-    // Windows の 8.3 短縮名 (例: RUNNER~1) を実体の長い名前へ解決してから比較形へ
-    // 正規化する。GitHub Actions は TEMP が短縮名で来るため、realpath を挟まないと
-    // 同一ディレクトリの短縮形/長形が別 project と判定される (codex-thread-index の
-    // normalizePath と同型)。存在しないパスは lexical のまま (fixture の仮パスを壊さない)。
-    let resolved = raw;
-    try {
-      if (existsSync(raw)) resolved = realpathSync.native(raw);
-    } catch {
-      // Keep the lexical Windows path when it cannot be resolved.
-    }
-    return resolved.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-  }
-  let normalized = isAbsolute(raw) ? raw : resolve(raw);
-  try {
-    if (existsSync(normalized)) normalized = realpathSync.native(normalized);
-  } catch {
-    // Keep the lexical path when the filesystem cannot resolve it.
-  }
-  return normalized.split(sep).join('/').replace(/\/+$/, '');
-}
-
-export function isSameProjectOrDescendant(candidate, root) {
-  const normalizedCandidate = canonicalProjectPath(candidate);
-  const normalizedRoot = canonicalProjectPath(root);
-  const left = /^[A-Za-z]:\//.test(normalizedCandidate) ? normalizedCandidate.toLowerCase() : normalizedCandidate;
-  const right = /^[A-Za-z]:\//.test(normalizedRoot) ? normalizedRoot.toLowerCase() : normalizedRoot;
-  return left === right || left.startsWith(`${right}/`);
 }
 
 function tail(value, maxChars) {

@@ -7,7 +7,7 @@ import { resolveMergeTarget } from '../session-merger.mjs';
 import { runLazyL1Step } from '../l1-step.mjs';
 import { backfillDetails } from '../detail-backfill.mjs';
 import { sameProjectPath } from '../project-path.mjs';
-import { markForkSessionFromEnv } from '../session-kind.mjs';
+import { cloneIdentityFromEnv, markCloneSession, markForkSessionFromEnv, resolveCloneIdentity } from '../session-kind.mjs';
 import { TURN_START_PROMPT } from '../turn-start.mjs';
 import { logHookFailure } from '../hook-failure-log.mjs';
 import { recordRuntimeErrorBestEffort } from '../runtime-error-store.mjs';
@@ -105,13 +105,19 @@ export async function startAntigravityConversation(payload, { env = process.env,
   const project = projectOf(payload);
   const { conversationId, rootConversationId } = payload;
   if (rootConversationId && rootConversationId !== conversationId) return null;
+  cloneIdentityFromEnv(env); // 不正な clone の印は、何かを書く前に失敗させる
   // Imported here: the executor reaches hosts/index.mjs, which imports this file.
   const { executeFirstPromptHandoff } = await import('../handoff-executor.mjs');
   const sessionId = `${ANTIGRAVITY_SESSION_PREFIX}${conversationId}`;
   const db = openDb();
   try {
+    const clone = resolveCloneIdentity(db, sessionId, env);
     const inserted = db.prepare(`INSERT INTO sessions (session_id, project_path, created_at, updated_at)
-      VALUES (?, ?, ?, ?) ON CONFLICT(session_id) DO NOTHING`).run(sessionId, project, now, now);
+      VALUES (?, ?, ?, ?) ON CONFLICT(session_id) DO NOTHING`).run(sessionId, clone?.projectPath ?? project, now, now);
+    if (clone) {
+      markCloneSession(db, sessionId, clone);
+      return null;
+    }
     if (Number(inserted.changes) === 0) return null;
     if (markForkSessionFromEnv(db, sessionId, project, env, now) === 'marked') return null;
     registerPendingHandoff(db, { sessionId, projectPath: project, source: 'startup', now });
@@ -126,12 +132,14 @@ export function captureAntigravityStop(payload, { env = process.env } = {}) {
     throw new Error('E_ANTIGRAVITY_INPUT');
   }
   const { conversationId, transcriptPath, terminationReason, lastUserInput } = payload;
+  cloneIdentityFromEnv(env);
   // The baton is the user's intent, so it is written even when the /tl turn itself failed (ADR 0082).
   if (typeof lastUserInput === 'string' && /^\/tl(\s|$)/.test(lastUserInput.trim())) {
     const projectPath = projectOf(payload);
     const db = openDb();
     try {
-      writeBaton(db, { projectPath, sessionId: `${ANTIGRAVITY_SESSION_PREFIX}${conversationId}` });
+      const sessionId = `${ANTIGRAVITY_SESSION_PREFIX}${conversationId}`;
+      if (!resolveCloneIdentity(db, sessionId, env)) writeBaton(db, { projectPath, sessionId });
     } finally {
       db.close();
     }
@@ -157,13 +165,16 @@ export function captureAntigravityStop(payload, { env = process.env } = {}) {
     db.exec('BEGIN IMMEDIATE');
     active = true;
     const sessionId = `${ANTIGRAVITY_SESSION_PREFIX}${conversationId}`;
+    const clone = resolveCloneIdentity(db, sessionId, env);
+    const effectiveProject = clone?.projectPath ?? project;
     db.prepare(`INSERT INTO sessions (session_id, project_path, created_at, updated_at)
       VALUES (?, ?, ?, ?) ON CONFLICT(session_id) DO NOTHING`)
-      .run(sessionId, project, turns[0].userAt, latest.assistantAt);
+      .run(sessionId, effectiveProject, turns[0].userAt, latest.assistantAt);
+    if (clone && markCloneSession(db, sessionId, clone) !== 'marked') throw new Error('E_ANTIGRAVITY_CLONE');
     // A conversation that was handed off keeps talking into its successor's memory.
     const { target } = resolveMergeTarget(db, sessionId);
     const session = db.prepare('SELECT project_path FROM sessions WHERE session_id = ?').get(target);
-    if (!sameProjectPath(session.project_path, project)) throw new Error('E_ANTIGRAVITY_PROJECT');
+    if (!sameProjectPath(session.project_path, effectiveProject)) throw new Error('E_ANTIGRAVITY_PROJECT');
     if (markForkSessionFromEnv(db, sessionId, project, env, latest.userAt) === 'main_records_exist') {
       throw new Error('E_ANTIGRAVITY_FORK');
     }
@@ -199,7 +210,7 @@ export function captureAntigravityStop(payload, { env = process.env } = {}) {
           refresh: turn === latest || inserted.has(turn.number),
         })),
       });
-      runLazyL1Step(db, target, project, { host: ANTIGRAVITY_HOST });
+      runLazyL1Step(db, target, effectiveProject, { host: ANTIGRAVITY_HOST });
     } catch (error) {
       recordRuntimeErrorBestEffort('HOOK_ANTIGRAVITY_FAILED');
       logHookFailure('HOOK_ANTIGRAVITY_FAILED', error);

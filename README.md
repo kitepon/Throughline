@@ -1293,6 +1293,7 @@ turn's tool I/O becomes relevant.
 ```bash
 throughline detail 14:23:05                  # single timestamp
 throughline detail 14:23-14:30               # timestamp range
+throughline detail --clone <id> [<time>] [--project <path>]   # one BellTeam seat clone's turns
 throughline detail 2026-10-04T14:23:05       # a turn on a specific day
 ```
 
