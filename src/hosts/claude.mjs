@@ -4,9 +4,9 @@
  * Claude は Throughline の基準 host。hook payload は snake_case のまま届き、
  * 引き継ぎ注入は UserPromptSubmit hook の stdout でモデルへ渡る。
  */
-import { readFileSync } from 'node:fs';
 import { isAbsolute, join, posix, win32 } from 'node:path';
 import { claudeConfigDir } from '../host-homes.mjs';
+import { forEachJsonlLine } from '../jsonl-lines.mjs';
 import { CLAUDE_HOST, hostOfSessionId } from './identity.mjs';
 
 /**
@@ -63,26 +63,20 @@ const RELOCATED_MARKER = '"relocated"';
  */
 export function readClaudeRelocatedCwd(transcriptPath) {
   if (typeof transcriptPath !== 'string' || !transcriptPath) return null;
-  let raw;
-  try { raw = readFileSync(transcriptPath, 'utf8'); }
-  catch { return null; }
-  // 道具の出力が同じ文字列を含むことがある。行を JSON として読み、行そのものの type で確かめる。
-  for (let end = raw.length; end > 0;) {
-    const marker = raw.lastIndexOf(RELOCATED_MARKER, end - 1);
-    if (marker < 0) return null;
-    const lineStart = raw.lastIndexOf('\n', marker) + 1;
-    const newline = raw.indexOf('\n', marker);
-    const line = raw.slice(lineStart, newline < 0 ? raw.length : newline);
-    try {
-      const entry = JSON.parse(line);
-      const moved = entry?.type === 'relocated' ? entry.relocatedCwd : null;
-      if (typeof moved === 'string' && (posix.isAbsolute(moved) || win32.isAbsolute(moved))) return moved;
-    } catch {
-      // 書きかけの行。前の行を探す。
-    }
-    end = lineStart;
+  let moved = null;
+  try {
+    forEachJsonlLine(transcriptPath, (line) => {
+      // 道具の出力が同じ文字列を含むことがある。行を JSON として読み、行そのものの type で確かめる。
+      if (!line.includes(RELOCATED_MARKER)) return;
+      let entry;
+      try { entry = JSON.parse(line); } catch { return; } // 書きかけの行
+      const cwd = entry?.type === 'relocated' ? entry.relocatedCwd : null;
+      if (typeof cwd === 'string' && (posix.isAbsolute(cwd) || win32.isAbsolute(cwd))) moved = cwd;
+    });
+  } catch {
+    return null;
   }
-  return null;
+  return moved;
 }
 
 export const claudeHostAdapter = Object.freeze({

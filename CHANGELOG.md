@@ -10,6 +10,12 @@ shipped to npm but were not individually tagged on GitHub.
 
 ## [Unreleased]
 
+## [0.28.1] - 2026-12-28
+
+### Fixed
+
+- A Claude Code transcript longer than 536,870,888 characters (for example after many image tool results) no longer makes the Stop hook fail with `ERR_STRING_TOO_LONG`. Claude transcripts are now read line by line.
+
 ## [0.28.0] - 2026-12-28
 
 ### Added
@@ -3162,7 +3168,8 @@ two attempts, instrument first instead of patching again.
 
 ---
 
-[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.28.0...HEAD
+[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.28.1...HEAD
+[0.28.1]: https://github.com/kitepon/Throughline/compare/v0.28.0...v0.28.1
 [0.28.0]: https://github.com/kitepon/Throughline/compare/v0.27.3...v0.28.0
 [0.27.3]: https://github.com/kitepon/Throughline/compare/v0.27.2...v0.27.3
 [0.27.2]: https://github.com/kitepon/Throughline/compare/v0.27.1...v0.27.2

@@ -22,11 +22,12 @@
  * 差分読みキャッシュ:
  *   path → { size, lastUsage, lastModel, lastReadAt }
  *   次回呼び出し時、size が不変ならキャッシュ値を返す。
- *   変化していれば全読みして末尾の assistant usage を更新。
- *   (差分 byte offset 読みは将来最適化。まずは全読みで正確性優先)
+ *   変化していれば先頭から1行ずつ読み直して末尾の assistant usage を更新。
+ *   (差分 byte offset 読みは将来最適化。まずは全行走査で正確性優先)
  */
 
-import { readFileSync, statSync, existsSync } from 'node:fs';
+import { statSync, existsSync } from 'node:fs';
+import { forEachJsonlLine } from './jsonl-lines.mjs';
 
 /**
  * @typedef {Object} UsageSample
@@ -95,32 +96,32 @@ export function readLatestUsage(transcriptPath) {
     return cached.sample;
   }
 
-  const raw = readFileSync(transcriptPath, 'utf8');
-  const rawHint = hasContextWindowHint(raw);
-  let latest = null;
-  for (const line of raw.split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
+  let rawHint = false;
+  let last = null;
+  forEachJsonlLine(transcriptPath, (line) => {
+    // The 1M hint may sit in any row, including api-request-blob rows.
+    rawHint ||= hasContextWindowHint(line);
     let entry;
     try {
-      entry = JSON.parse(trimmed);
+      entry = JSON.parse(line);
     } catch {
       // JSONL 末尾の partial-write 行は skip する（JSONL 仕様上の許容）
-      continue;
+      return;
     }
-    if (entry.type !== 'assistant') continue;
-    const usage = entry.message?.usage;
-    if (!usage) continue;
+    if (entry?.type !== 'assistant' || !entry.message?.usage) return;
+    last = { model: entry.message.model ?? '', usage: entry.message.usage };
+  });
+  let latest = null;
+  if (last) {
+    const { model, usage } = last;
     const tokens =
       (usage.input_tokens ?? 0) +
       (usage.cache_creation_input_tokens ?? 0) +
       (usage.cache_read_input_tokens ?? 0);
-    const model = entry.message?.model ?? '';
-    const detected = inferContextWindowSize(model, tokens, rawHint);
     latest = {
       tokens,
       model,
-      contextWindowSize: detected,
+      contextWindowSize: inferContextWindowSize(model, tokens, rawHint),
       outputTokens: usage.output_tokens ?? 0,
     };
   }
