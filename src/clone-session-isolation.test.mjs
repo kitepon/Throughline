@@ -131,6 +131,7 @@ test('context readers accept the seat project or that clone\'s own workspace', (
       }
     }
   } finally { db.close(); }
+  mkdirSync(join(box.cloneDir, 'sub')); // callers pass an existing cwd; a missing path under macOS's /var link cannot be resolved
   const dbPath = join(box.home, 'throughline.db');
   const expectedPairs = [{ origin_sha256: hashAuditorBody('clone'), user_sha256: hashAuditorBody('user-1'), assistant_sha256: hashAuditorBody('assistant-1') }];
   const read = (projectRoot) => ({
