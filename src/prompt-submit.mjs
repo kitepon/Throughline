@@ -33,6 +33,7 @@
 import { appendBoundedLog } from './bounded-log.mjs';
 import { getDb } from './db.mjs';
 import { writeBaton } from './baton.mjs';
+import { forEachJsonlLine } from './jsonl-lines.mjs';
 import { executeFirstPromptHandoff } from './handoff-executor.mjs';
 import {
   cloneIdentityFromEnv, forkIdentityFromEnv, markForkSessionFromEnv, registerCloneSession, resolveCloneIdentity,
@@ -82,12 +83,15 @@ function logPromptSpike(entry) {
  * transcript_path の末尾 3 行を読み、各行の type / uuid / parentUuid を返す。
  * 診断ログ用 (chain (b) が CC に効いたかを後で検証するための context)。
  */
-function readTailLineSummary(targetJsonlPath, n = 3) {
+export function readTailLineSummary(targetJsonlPath, n = 3) {
   if (!existsSync(targetJsonlPath)) return null;
   try {
-    const text = readFileSync(targetJsonlPath, 'utf8');
-    const lines = text.split('\n').filter((l) => l.trim());
-    const tail = lines.slice(-n);
+    const tail = [];
+    forEachJsonlLine(targetJsonlPath, (line) => {
+      if (!line.trim()) return;
+      tail.push(line);
+      if (tail.length > n) tail.shift();
+    });
     return tail.map((l) => {
       try {
         const o = JSON.parse(l);

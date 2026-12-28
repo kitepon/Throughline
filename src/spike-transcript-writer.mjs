@@ -19,27 +19,27 @@
  * marker file `~/.throughline/spike-inject.flag` 削除で spike は無効化される。
  */
 
-import { readFileSync, existsSync, fsyncSync, openSync, closeSync, writeSync } from 'node:fs';
+import { existsSync, fsyncSync, openSync, closeSync, writeSync } from 'node:fs';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { buildHandoffRecord } from './handoff-record.mjs';
+import { forEachJsonlLine } from './jsonl-lines.mjs';
 
 /**
  * targetJsonl の末尾行の uuid を返す。chain 設計案 (b) の親決定用。
  * file が無い / 空 / uuid 持ち行が無い場合は null を返す。
  */
-function readLastUuid(path) {
+export function readLastUuid(path) {
   if (!existsSync(path)) return null;
-  const text = readFileSync(path, 'utf8');
-  const lines = text.split('\n').filter((l) => l.trim());
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
+  let last = null;
+  forEachJsonlLine(path, (line) => {
     try {
-      const o = JSON.parse(lines[i]);
-      if (typeof o.uuid === 'string') return o.uuid;
+      const uuid = JSON.parse(line)?.uuid;
+      if (typeof uuid === 'string') last = uuid;
     } catch {
       // skip non-json line
     }
-  }
-  return null;
+  });
+  return last;
 }
 
 function buildUserLine({ b, parentUuid, newSessionId, cwd, version, gitBranch }) {

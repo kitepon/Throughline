@@ -14,11 +14,12 @@
  *   他に queue-operation, file-history-snapshot, ほかの attachment 等があるが、本文としては無視する
  */
 
-import { readFileSync, existsSync } from 'fs';
+import { existsSync } from 'fs';
 import { createHash } from 'node:crypto';
 import { DETAIL_KIND } from './constants.mjs';
 import { compactClaudePeerMessage, compactClaudeTaskNotification } from './hosts/claude.mjs';
 import { classifyTurnStart } from './turn-start.mjs';
+import { forEachJsonlLine } from './jsonl-lines.mjs';
 import { claudeForwardCarriesHumanInput, unwrapClaudeForwardedDelivery } from './claude-forward.mjs';
 
 function entryKind(entry) {
@@ -157,8 +158,21 @@ export function readTranscript(transcriptPath) {
   if (!transcriptPath || !existsSync(transcriptPath)) return [];
 
   // existsSync で早期 return 済み。ここでの read 失敗は権限エラー等の本物の異常なので throw させる (§0 ルール)
-  const raw = readFileSync(transcriptPath, 'utf8');
-  return parseTranscript(raw);
+  const collector = createTurnCollector();
+  forEachTranscriptEntry(transcriptPath, collector.add);
+  return collector.turns;
+}
+
+/** api-request-blob rows carry whole API requests (including images) and no memory content. */
+function forEachTranscriptEntry(transcriptPath, onEntry) {
+  let index = 0;
+  forEachJsonlLine(transcriptPath, (line) => {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('{"type":"api-request-blob"')) return;
+    let entry;
+    try { entry = JSON.parse(trimmed); } catch { return; }
+    if (entry?.type !== 'api-request-blob') onEntry(entry, index++);
+  });
 }
 
 /** Parse original JSONL in memory; file and remote intake share the same rules. */
@@ -193,6 +207,13 @@ export function sliceLogicalTurnEntrySpans(rawEntries) {
 }
 
 function turnsOfEntries(entries, onUserTurn = null) {
+  const collector = createTurnCollector(onUserTurn);
+  entries.forEach(collector.add);
+  return collector.turns;
+}
+
+/** Turns entries into turns one at a time, so a streamed entry can be freed at once. */
+function createTurnCollector(onUserTurn = null) {
   const turns = [];
   // turn_number は transcript 内の本文行の通し番号。圧縮の要約行と host が書いた meta の行は返さないが、番号は進める。
   // 番号を詰めると、その行を数えていた頃に保存した bodies の turn_number と食い違う。
@@ -202,29 +223,27 @@ function turnsOfEntries(entries, onUserTurn = null) {
   // currentUser の後に assistant の本文が出たか。出た後の user 行は、次のターンの始まり。
   let currentUserAnswered = false;
   let currentUserDelivery = null;
-  for (let entryIndex = 0; entryIndex < entries.length; entryIndex++) {
-    const entry = entries[entryIndex];
-
+  const add = (entry, entryIndex) => {
     // ターンの途中で届いた入力。本文行ではないので、番号は進めない。
     const midTurnInput = claudeMidTurnInputText(entry);
     if (midTurnInput !== null) {
       if (currentUser) currentUser.content += `\n\n${MID_TURN_INPUT_MARK}\n${midTurnInput}`;
-      continue;
+      return;
     }
 
     // user / assistant エントリのみ対象。Claude は type、Cursor jsonl は role。
     const kind = entryKind(entry);
-    if (kind !== 'user' && kind !== 'assistant') continue;
+    if (kind !== 'user' && kind !== 'assistant') return;
 
     // subagent の sidechain エントリは主会話ではないので除外。現行 CC は主 transcript に
     // 書かない（400 transcript 実測ゼロ件）が、将来変更への安価な防御 (docs/12 B-1)
-    if (entry.isSidechain === true) continue;
+    if (entry.isSidechain === true) return;
 
     const msg = entry.message;
     const grokContent = entry.content;
     const role = msg?.role ?? kind;
     const rawContent = msg?.content ?? grokContent;
-    if (!role || rawContent == null) continue;
+    if (!role || rawContent == null) return;
 
     const extracted = extractText(rawContent);
     // user 発言には端末の生出力 (貼り付け・Claude の task 通知) や、別の会話から届いた発言の
@@ -234,20 +253,20 @@ function turnsOfEntries(entries, onUserTurn = null) {
       ? normalizeTerminalText(unwrapClaudeForwardedDelivery(extracted)
         ?? compactClaudePeerMessage(compactClaudeTaskNotification(extracted)))
       : extracted;
-    if (!text) continue;
+    if (!text) return;
 
     const turnNumber = position++;
     // 圧縮の要約は host が書いた行。ターンは圧縮をまたいで続くので、ここで区切らない。
-    if (isCompactSummaryEntry(entry)) continue;
+    if (isCompactSummaryEntry(entry)) return;
     // Grok の合成行も host が書いた行。番号は進める（数えていた頃に保存した turn_number と食い違わせない）。
-    if (isGrokHostWrittenUserEntry(entry)) continue;
+    if (isGrokHostWrittenUserEntry(entry)) return;
     // Claude Code の meta の行も host が書いた行。ここで区切ると、その前の依頼が本文の無い群になって消える。
-    if (isClaudeHostWrittenMetaEntry(entry)) continue;
+    if (isClaudeHostWrittenMetaEntry(entry)) return;
 
     if (role === 'user' && currentUser && !currentUserAnswered && isSameClaudePromptDelivery(currentUserDelivery, entry)) {
       // 待っていた入力が、同じ番へ続けて届いた。1つの依頼にまとめる。別の行にすると、手前の入力が本文の無い群になって消える。
       currentUser.content += `\n\n${text}`;
-      continue;
+      return;
     }
 
     const ts = typeof entry.timestamp === 'string' ? Date.parse(entry.timestamp) : NaN;
@@ -277,9 +296,9 @@ function turnsOfEntries(entries, onUserTurn = null) {
     } else {
       currentUserAnswered = true;
     }
-  }
+  };
 
-  return turns;
+  return { add, turns };
 }
 
 /**
@@ -501,7 +520,30 @@ export function normalizeToolResultContent(content) {
  */
 export function readRawEntries(transcriptPath) {
   if (!transcriptPath || !existsSync(transcriptPath)) return [];
-  return parseJsonlEntries(readFileSync(transcriptPath, 'utf8'));
+  const entries = [];
+  forEachTranscriptEntry(transcriptPath, (entry) => {
+    stripHeavyPayloads(entry);
+    entries.push(entry);
+  });
+  return entries;
+}
+
+const bareImage = (block) => (block?.type === 'image' ? { type: 'image' } : block);
+
+// Only entries with a uuid: without one, extractDetailBlocks derives source_id from the whole entry.
+function stripHeavyPayloads(entry) {
+  if (typeof entry?.uuid !== 'string' || !entry.uuid) return;
+  const content = entry.message?.content;
+  if (Array.isArray(content)) {
+    entry.message.content = content.map((block) =>
+      block?.type === 'tool_result' && Array.isArray(block.content)
+        ? { ...block, content: block.content.map(bareImage) }
+        : bareImage(block));
+  }
+  const taskId = entry.toolUseResult?.backgroundTaskId;
+  if (typeof taskId === 'string') entry.toolUseResult = { backgroundTaskId: taskId };
+  else delete entry.toolUseResult;
+  delete entry.hostContent;
 }
 
 /**

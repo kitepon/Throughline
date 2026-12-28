@@ -20,6 +20,7 @@ import { claudeConfigDir } from '../host-homes.mjs';
 import { resolveProgram } from '../os/resolve-program.mjs';
 import { getStateDir } from '../state-file.mjs';
 import { readLatestUsage } from '../transcript-usage.mjs';
+import { forEachJsonlLine } from '../jsonl-lines.mjs';
 import { buildCodexRolloutTrimSource } from '../codex-rollout-memory.mjs';
 import { runCodexHostPrimitiveAudit } from '../codex-host-primitive-audit.mjs';
 import { buildCodexHandoffSmoke } from '../codex-handoff-smoke.mjs';
@@ -108,35 +109,25 @@ function formatBytes(n) {
 }
 
 /**
- * transcript JSONL を末尾から走査して最後の assistant エントリの timestamp を返す。
- * JSONL は append-only だが巨大化しうるので、末尾 256 KB だけ読んで逆順走査する。
+ * transcript JSONL を 1 行ずつ走査して最後の assistant エントリの timestamp を返す。
  * @param {string} transcriptPath
  * @returns {{ ts: number | null, usage: object | null }}
  */
 function tailLatestAssistantTs(transcriptPath) {
   try {
     const stat = statSync(transcriptPath);
-    // シンプル化: 現状の全ファイル read で十分（モニターも全 read している）。
-    // 巨大 JSONL 対策は readLatestUsage 側の将来最適化に任せる。
-    const raw = readFileSync(transcriptPath, 'utf8');
-    const lines = raw.split('\n');
     let latestTs = null;
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const trimmed = lines[i].trim();
-      if (!trimmed) continue;
+    forEachJsonlLine(transcriptPath, (line) => {
       let entry;
       try {
-        entry = JSON.parse(trimmed);
+        entry = JSON.parse(line);
       } catch {
-        continue;
+        return;
       }
-      if (entry.type !== 'assistant') continue;
+      if (entry?.type !== 'assistant') return;
       const ts = entry.timestamp ?? entry.ts ?? null;
-      if (ts) {
-        latestTs = typeof ts === 'string' ? Date.parse(ts) : ts;
-        break;
-      }
-    }
+      if (ts) latestTs = typeof ts === 'string' ? Date.parse(ts) : ts;
+    });
     return { ts: latestTs, fileMtime: stat.mtimeMs, size: stat.size };
   } catch (err) {
     throw new Error(`transcript read failed: ${err.message}`);
@@ -855,4 +846,5 @@ export const _internal = {
   readVsCodeMonitorTaskDiagnosis,
   isPidAlive,
   findLatestJsonlInSameDir,
+  tailLatestAssistantTs,
 };
