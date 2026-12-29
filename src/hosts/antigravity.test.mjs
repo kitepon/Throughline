@@ -176,6 +176,7 @@ function antigravityBox(t) {
   };
   return {
     id, project, env, cli, brain,
+    short: (text) => writeFileSync(join(logs, 'transcript.jsonl'), text),
     log: (rows) => writeFileSync(join(logs, 'transcript_full.jsonl'), rows.map((row, step_index) => JSON.stringify({
       step_index, status: 'DONE', created_at: new Date(Date.UTC(2026, 11, 29, 0, 0, step_index)).toISOString(), ...row,
     })).join('\n') + '\n'),
@@ -183,9 +184,9 @@ function antigravityBox(t) {
       mkdirSync(join(brain, 'steps', String(index)), { recursive: true });
       writeFileSync(join(brain, 'steps', String(index), 'output.txt'), text);
     },
-    stop: () => {
+    stop: (transcript = 'transcript_full.jsonl') => {
       const run = cli(['antigravity-hook', 'stop'], JSON.stringify({ conversationId: id, cwd: project,
-        transcriptPath: join(logs, 'transcript_full.jsonl'), workspacePaths: [project], terminationReason: 'NO_TOOL_CALL' }));
+        transcriptPath: join(logs, transcript), workspacePaths: [project], terminationReason: 'NO_TOOL_CALL' }));
       assert.equal(run.status, 0, run.stderr);
     },
     recapture: (extra) => json(['antigravity-capture', '--session', id, '--json'], extra),
@@ -276,6 +277,15 @@ test('Antigravity stored turns only grow; antigravity-capture keeps summaries an
   assert.deepEqual([bad.status, bad.stderr], [1, 'E_ANTIGRAVITY_CAPTURE_ARGS\n']);
 });
 
+test('Antigravity Stop naming transcript.jsonl reads the full transcript beside it', (t) => {
+  const box = antigravityBox(t);
+  box.log([user('ask'), say('the whole answer')]);
+  box.short([user('ask'), say('the who')].map((row, step_index) => JSON.stringify({
+    step_index, status: 'DONE', created_at: '2026-12-29T00:00:00.000Z', ...row })).join('\n') + '\n');
+  box.stop('transcript.jsonl');
+  assert.deepEqual(bodiesOf(box).map((row) => row.text), ['ask', 'the whole answer']);
+});
+
 test('Antigravity whole step outputs are stored, completed later, and shortened by detail', (t) => {
   const box = antigravityBox(t);
   const long = 'x'.repeat(60_000);
@@ -336,4 +346,15 @@ test('detail shortens only Antigravity outputs above 50,000 characters, also fro
   box.query("UPDATE bodies SET origin_session_id = 'codex:x'");
   box.query("UPDATE details SET origin_session_id = 'codex:x'");
   assert.ok(box.cli(['detail', time]).stdout.includes('y'.repeat(50_001)));
+});
+
+test('detail shortens an output when --project is given without --clone', (t) => {
+  const box = antigravityBox(t);
+  box.log([user('ask'), call('', 'a'), result('y'.repeat(50_001)), say('done')]);
+  box.stop();
+  const at = new Date(bodiesOf(box)[0].created_at);
+  const time = [at.getHours(), at.getMinutes()].map((n) => String(n).padStart(2, '0')).join(':');
+  const run = box.cli(['detail', time, '--project', box.project]);
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /中略 1 字/);
 });

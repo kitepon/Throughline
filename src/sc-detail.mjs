@@ -221,7 +221,7 @@ export function run(argv) {
     const at = turnTimes.get(`${d.origin_session_id}\x00${d.turn_number}`);
     const command = ['throughline detail', ...(clone ? [`--clone ${clone.cloneId}`] : []),
       `${formatDate(at)}T${formatTime(at)}`, '--full',
-      ...(args.includes('--project') ? [`--project ${JSON.stringify(clone.projectPath)}`] : [])].join(' ');
+      ...(clone && args.includes('--project') ? [`--project ${JSON.stringify(clone.projectPath)}`] : [])].join(' ');
     const half = LONG_OUTPUT_CHARS / 2;
     return `${text.slice(0, half)}\n…（中略 ${text.length - LONG_OUTPUT_CHARS} 字。全部を出す: ${command}）…\n${text.slice(-half)}`;
   };

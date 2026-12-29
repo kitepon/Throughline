@@ -330,7 +330,10 @@ export function captureAntigravityStop(payload, { env = process.env } = {}) {
       basename(dirname(systemGenerated)) !== conversationId || !statSync(transcriptPath).isFile()) {
     throw new Error('E_ANTIGRAVITY_TRANSCRIPT');
   }
-  const turns = parseAntigravityTurns(readFileSync(transcriptPath, 'utf8'));
+  // The hook may name the shortened log; the full one beside it is the reference.
+  const full = join(logs, 'transcript_full.jsonl');
+  const source = lstatSync(full, { throwIfNoEntry: false })?.isFile() ? full : transcriptPath;
+  const turns = parseAntigravityTurns(readFileSync(source, 'utf8'));
   if (turns.length === 0) return;
   const latest = turns.at(-1);
 
