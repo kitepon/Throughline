@@ -223,8 +223,19 @@ test('Codex StopのL1要約backendの失敗は1回ごとには数えず、24時�
 
   // backend が要約を返した。失敗の記録を消し、数えていた記録を recovered で解決にする。
   const working = makeBin(binDir, 'codex-ok', "process.stdout.write('要約\\n');\n");
+  // 解決が保存先に届かない時は、記録を残して次の成功でやり直す（ADR 0087）。
+  const storePath = defaultRuntimeErrorStorePath(env);
+  const store = readFileSync(storePath, 'utf8');
+  writeFileSync(storePath, '{broken');
+  const unsaved = stop(working);
+  assert.equal(unsaved.status, 0, unsaved.stderr);
+  assert.match(unsaved.stderr, /store_unavailable/);
+  const pending = JSON.parse(readFileSync(recoveryPath, 'utf8'));
+  assert.deepEqual([pending.first_failure_at, pending.reported], [null, true]);
+  writeFileSync(storePath, store);
   const recovered = stop(working);
   assert.equal(recovered.status, 0, recovered.stderr);
+  assert.equal(recovered.stderr, '');
   assert.equal(existsSync(recoveryPath), false);
   assert.deepEqual(records(), [['L1_SUMMARIZER_BACKEND_UNRECOVERED', 'codex_l1_summarizer', 'warn', 2, 'resolved', 'recovered']]);
 

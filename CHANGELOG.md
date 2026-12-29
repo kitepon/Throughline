@@ -10,6 +10,10 @@ shipped to npm but were not individually tagged on GitHub.
 
 ## [Unreleased]
 
+### Fixed
+
+- Windows: a recovered L1 summarizer backend no longer leaves `L1_SUMMARIZER_BACKEND_UNRECOVERED` open for good. The resolution is retried on the next success until it is saved, the runtime error store starts fewer PowerShell processes, and its observer deadline is 15 seconds (ADR 0087).
+
 ## [0.29.0] - 2026-12-29
 
 ### Added

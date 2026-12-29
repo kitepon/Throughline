@@ -115,13 +115,18 @@ test('context observer has a separate finite two-file deadline and never seriali
   const calls = [];
   t.mock.method(childProcess, 'spawnSync', (...args) => { calls.push(args); return { status: 0 }; });
   assert.equal(recordRuntimeErrorBestEffort(CODE, { context }).status, 'recorded');
-  assert.equal(calls[0][2].timeout, 10_000);
+  const windows = process.platform === 'win32';
+  assert.equal(calls[0][2].timeout, windows ? 15_000 : 10_000);
   assert.deepEqual(JSON.parse(calls[0][1].at(-1)), context);
   recordRuntimeErrorBestEffort(CODE);
-  assert.equal(calls[1][2].timeout, 5_000);
+  assert.equal(calls[1][2].timeout, windows ? 15_000 : 5_000);
   let diagnostic = '';
   assert.equal(recordRuntimeErrorBestEffort(CODE, { context: { ...context, secret: 'private' }, stderr: { write: (s) => { diagnostic += s; } } }).status, 'store_unavailable');
   assert.equal(calls.length, 2);
+  for (const options of [{ context }, {}]) {
+    recordRuntimeErrorBestEffort(CODE, { ...options, env: { OS: 'Windows_NT' } });
+    assert.equal(calls.at(-1)[2].timeout, 15_000);
+  }
   assert.equal(diagnostic, '[throughline:runtime-errors] store_unavailable\n');
 });
 

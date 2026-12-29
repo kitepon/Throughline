@@ -6,7 +6,8 @@
  * 最初の失敗から期限（24時間）を過ぎても成功を確認できていない時だけ、runtime error として数える。
  *
  * 端末ごとに1つのファイル（~/.throughline/l1-backend-recovery.json）に、成功を確認できていない間の
- * 最初と最後の失敗の時刻だけを持つ。会話の内容も失敗の文面も書かない（文面は hook-failures.log に残る）。
+ * 最初と最後の失敗の時刻だけを持つ。解決の書き込みが保存先に届かなかった時は、次の成功でやり直すために
+ * first_failure_at を null にして残す (ADR 0087)。会話の内容も失敗の文面も書かない（文面は hook-failures.log に残る）。
  * 読み書きの失敗は stderr に出し、hook の結果を変えない。
  */
 
@@ -26,12 +27,24 @@ export function l1BackendRecoveryPath({ home = homedir() } = {}) {
 function read(path) {
   try {
     const state = JSON.parse(readFileSync(path, 'utf8'));
-    if (state?.schema !== L1_BACKEND_RECOVERY_SCHEMA || !Number.isFinite(state.first_failure_at)) return null;
-    return state;
+    if (state?.schema !== L1_BACKEND_RECOVERY_SCHEMA || typeof state.reported !== 'boolean') return null;
+    const failing = Number.isFinite(state.first_failure_at) && Number.isFinite(state.last_failure_at);
+    const pendingResolve = state.first_failure_at === null && state.reported &&
+      (state.last_failure_at === null || Number.isFinite(state.last_failure_at));
+    return failing || pendingResolve ? state : null;
   } catch (error) {
     if (error.code !== 'ENOENT') process.stderr.write(`[l1-backend-recovery] ${error.message}\n`);
     return null;
   }
+}
+
+function write(path, state) {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temporary, `${JSON.stringify({ schema: L1_BACKEND_RECOVERY_SCHEMA, ...state })}\n`, { mode: 0o600 });
+    renameSync(temporary, path);
+  } finally { rmSync(temporary, { force: true }); }
 }
 
 /**
@@ -44,13 +57,8 @@ export function noteL1BackendFailure({ home, now = Date.now() } = {}) {
     const previous = read(path);
     const firstFailureAt = previous?.first_failure_at ?? now;
     const unrecovered = now - firstFailureAt >= L1_BACKEND_UNRECOVERED_MS;
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    const temporary = `${path}.${randomUUID()}.tmp`;
-    try {
-      writeFileSync(temporary, `${JSON.stringify({ schema: L1_BACKEND_RECOVERY_SCHEMA, first_failure_at: firstFailureAt,
-        last_failure_at: now, reported: Boolean(previous?.reported) || unrecovered })}\n`, { mode: 0o600 });
-      renameSync(temporary, path);
-    } finally { rmSync(temporary, { force: true }); }
+    write(path, { first_failure_at: firstFailureAt, last_failure_at: now,
+      reported: Boolean(previous?.reported) || unrecovered });
     return { unrecovered, firstFailureAt };
   } catch (error) {
     process.stderr.write(`[l1-backend-recovery] ${error.message}\n`);
@@ -59,19 +67,40 @@ export function noteL1BackendFailure({ home, now = Date.now() } = {}) {
 }
 
 /**
- * backend が要約を返した。失敗の記録があれば消す。期限を過ぎて runtime error に数えていた時は reported を返す。
+ * backend が要約を返した。失敗の記録があれば消す。期限を過ぎて runtime error に数えていた時は resolve を呼び、
+ * 解決を保存できた（recorded / disabled）時だけ記録を消す。それ以外は次の成功でやり直すために残す。
  * 記録が無い時（ふだん）は、ファイルの有無を1回見るだけで終わる。
- * @returns {{ recovered: boolean, reported: boolean }}
+ * @param {{ home?: string, resolve: () => { status: string } }} options
+ * @returns {{ recovered: boolean, reported: boolean, resolved: 'not_needed'|'recorded'|'disabled'|'store_unavailable' }}
  */
-export function noteL1BackendSuccess({ home } = {}) {
+export function noteL1BackendSuccess({ home, resolve } = {}) {
+  if (typeof resolve !== 'function') throw new TypeError('resolve is required');
   const path = l1BackendRecoveryPath({ home });
-  if (!existsSync(path)) return { recovered: false, reported: false };
+  if (!existsSync(path)) return { recovered: false, reported: false, resolved: 'not_needed' };
   try {
     const previous = read(path);
-    rmSync(path, { force: true });
-    return { recovered: true, reported: Boolean(previous?.reported) };
+    if (!previous?.reported) {
+      rmSync(path, { force: true });
+      return { recovered: true, reported: false, resolved: 'not_needed' };
+    }
+    let outcome;
+    try {
+      outcome = resolve();
+    } catch (error) {
+      process.stderr.write(`[l1-backend-recovery] ${error.message}\n`);
+    }
+    if (outcome?.status === 'recorded' || outcome?.status === 'disabled') {
+      rmSync(path, { force: true });
+      return { recovered: true, reported: true, resolved: outcome.status };
+    }
+    try {
+      write(path, { first_failure_at: null, last_failure_at: previous.last_failure_at, reported: true });
+    } catch (error) {
+      process.stderr.write(`[l1-backend-recovery] ${error.message}\n`);
+    }
+    return { recovered: true, reported: true, resolved: 'store_unavailable' };
   } catch (error) {
     process.stderr.write(`[l1-backend-recovery] ${error.message}\n`);
-    return { recovered: false, reported: false };
+    return { recovered: false, reported: false, resolved: 'not_needed' };
   }
 }

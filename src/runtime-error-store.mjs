@@ -12,6 +12,7 @@ import {
   renameSync,
   rmSync,
   writeFileSync,
+  linkSync,
 } from 'node:fs';
 import childProcess from 'node:child_process';
 import { arch as hostArch, platform as hostPlatform } from 'node:os';
@@ -19,7 +20,7 @@ import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { applyAndVerifyWindowsAcl, createWindowsPrivateFile, isWindows, verifyWindowsAcl } from './os/windows-acl.mjs';
+import { applyAndVerifyWindowsAcl, isWindows, runWindowsAclBatch, verifyWindowsAcl } from './os/windows-acl.mjs';
 import { appConfigRoot, appStateRoot } from './storage-roots.mjs';
 
 const require = createRequire(import.meta.url);
@@ -31,7 +32,8 @@ export const RUNTIME_ERROR_STATE_SCHEMA_VERSION = '1.0';
 export const RUNTIME_ERROR_DIAGNOSTIC = '[throughline:runtime-errors] store_unavailable\n';
 const DEFAULT_SNAPSHOT_LIMIT = 256;
 const BEST_EFFORT_TIMEOUT_MS = 5_000;
-const WINDOWS_BEST_EFFORT_TIMEOUT_MS = 5_000;
+// A Windows mutation runs at most three pwsh.exe processes, each with a cold start of about 3 s (ADR 0087).
+const WINDOWS_BEST_EFFORT_TIMEOUT_MS = 15_000;
 // Context uses two private atomic files; source comparisons add a third within the same finite deadline.
 const CONTEXT_BEST_EFFORT_TIMEOUT_MS = 10_000;
 const RESOLUTION_REASONS = new Set(['manual', 'recovered']);
@@ -196,14 +198,20 @@ export function observeRuntimeError(input, options = {}) {
         status: 'open', resolved_at: null, reason_code: null, sequence,
       });
     }
-    writeStore(store, options, privateDirectory);
-    if (input.context !== undefined) {
+    if (input.context === undefined) {
+      writeStore(store, options, privateDirectory);
+    } else {
+      validateStore(store);
       const record = store.records.find((item) => item.fingerprint === fingerprint);
       const { source_check, ...legacyContext } = input.context;
       // Keep the v1 file readable after a package downgrade; richer state has its own occurrence binding.
-      writePrivateStateFile(runtimeErrorContextPath(options), bindRuntimeErrorContext(record, legacyContext), options.env, privateDirectory);
-      if (source_check) writePrivateStateFile(`${runtimeErrorContextPath(options)}.source-check.json`,
-        bindRuntimeErrorContext(record, input.context), options.env, privateDirectory);
+      const files = [
+        [options.storePath || defaultRuntimeErrorStorePath(options.env), store],
+        [runtimeErrorContextPath(options), bindRuntimeErrorContext(record, legacyContext)],
+      ];
+      if (source_check) files.push([`${runtimeErrorContextPath(options)}.source-check.json`,
+        bindRuntimeErrorContext(record, input.context)]);
+      writePrivateStateFiles(files, options.env, privateDirectory);
     }
     return { status: 'recorded', fingerprint, sequence };
   });
@@ -367,8 +375,8 @@ export function recordRuntimeErrorBestEffort(code, options = {}) {
       env: storeOptions.env ?? process.env,
       encoding: 'utf8',
       stdio: 'ignore',
-      timeout: context !== undefined ? CONTEXT_BEST_EFFORT_TIMEOUT_MS
-        : isWindows(storeOptions.env) ? WINDOWS_BEST_EFFORT_TIMEOUT_MS : BEST_EFFORT_TIMEOUT_MS,
+      timeout: isWindows(storeOptions.env) ? WINDOWS_BEST_EFFORT_TIMEOUT_MS
+        : context !== undefined ? CONTEXT_BEST_EFFORT_TIMEOUT_MS : BEST_EFFORT_TIMEOUT_MS,
       windowsHide: true,
     });
     if (child.status === 0) return { status: 'recorded' };
@@ -420,27 +428,37 @@ function writeStore(store, options, privateDirectory) {
 }
 
 function writePrivateStateFile(path, value, env, privateDirectory) {
-  const directory = dirname(path);
-  assertPrivateDirectoryCapability(privateDirectory, directory, env);
-  const temporary = join(directory, `.runtime-errors.${process.pid}.${randomBytes(6).toString('hex')}.tmp`);
+  writePrivateStateFiles([[path, value]], env, privateDirectory);
+}
+
+// Every file is prepared before the first rename, so an ACL failure leaves all previous files intact.
+function writePrivateStateFiles(files, env, privateDirectory) {
+  const staged = [];
   try {
-    writeFileSync(temporary, `${JSON.stringify(value)}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-    if (!isWindows(env)) {
-      chmodSync(temporary, 0o600);
-    } else {
+    for (const [path, value] of files) {
+      const directory = dirname(path);
+      assertPrivateDirectoryCapability(privateDirectory, directory, env);
+      const temporary = join(directory, `.runtime-errors.${process.pid}.${randomBytes(6).toString('hex')}.tmp`);
+      staged.push({ path, temporary });
+      writeFileSync(temporary, `${JSON.stringify(value)}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      if (!isWindows(env)) chmodSync(temporary, 0o600);
+    }
+    if (isWindows(env)) {
       // The apply script performs an exact read-back verification. Repeating
       // the same PowerShell verification here only consumes the bounded hook
       // observer deadline without protecting a new state transition.
-      applyAndVerifyWindowsAcl(temporary, false);
-      assertPrivateStoreFileShape(lstatSync(temporary));
+      if (staged.length === 1) applyAndVerifyWindowsAcl(staged[0].temporary, false);
+      else runWindowsAclBatch(staged.map(({ temporary }) => ({ action: 'apply', path: temporary, directory: false })));
+      for (const { temporary } of staged) assertPrivateStoreFileShape(lstatSync(temporary));
     }
-    // ACL/mode is complete before replacement, so an ACL failure leaves the
-    // previous final store intact. Rename preserves the prepared file ACL.
-    renameSync(temporary, path);
-    if (!isWindows(env)) assertPrivateStoreFile(lstatSync(path), env, path);
-    else assertPrivateStoreFileShape(lstatSync(path));
+    // Rename preserves the prepared file ACL.
+    for (const { path, temporary } of staged) {
+      renameSync(temporary, path);
+      if (!isWindows(env)) assertPrivateStoreFile(lstatSync(path), env, path);
+      else assertPrivateStoreFileShape(lstatSync(path));
+    }
   } finally {
-    rmSync(temporary, { force: true });
+    for (const { temporary } of staged) rmSync(temporary, { force: true });
   }
 }
 
@@ -470,12 +488,12 @@ export function readRuntimeErrorPrivateState(path, env, privateDirectory) {
 function withStoreLock(options, operation) {
   const storePath = options.storePath || defaultRuntimeErrorStorePath(options.env);
   const directory = dirname(storePath);
-  ensurePrivateStoreDirectory(directory, options.env);
   const lockPath = `${storePath}.lock.sqlite`;
-  let created = false;
   if (isWindows(options.env)) {
-    created = !existsSync(lockPath) && createWindowsPrivateFile(lockPath);
+    prepareWindowsStoreLock(directory, lockPath, options.env);
   } else {
+    ensurePrivateStoreDirectory(directory, options.env);
+    let created = false;
     try {
       writeFileSync(lockPath, '', { encoding: 'utf8', mode: 0o600, flag: 'wx' });
       created = true;
@@ -483,9 +501,8 @@ function withStoreLock(options, operation) {
       if (error?.code !== 'EEXIST') throw error;
     }
     if (created) chmodSync(lockPath, 0o600);
+    assertPrivateStoreFile(lstatSync(lockPath), options.env, lockPath);
   }
-  if (created && isWindows(options.env)) assertPrivateStoreFileShape(lstatSync(lockPath));
-  else assertPrivateStoreFile(lstatSync(lockPath), options.env, lockPath);
   const database = new DatabaseSync(lockPath);
   let active = false;
   try {
@@ -500,6 +517,39 @@ function withStoreLock(options, operation) {
     if (active) { try { database.exec('ROLLBACK'); } catch {} }
     database.close();
   }
+}
+
+// The directory and the lock share one PowerShell process. A new lock is prepared under another name and
+// hard-linked, so it is never visible with an inherited ACL.
+function prepareWindowsStoreLock(directory, lockPath, env) {
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  assertPrivateStoreDirectoryShape(lstatSync(directory));
+  const directoryOp = { action: 'apply', path: directory, directory: true };
+  if (existsSync(lockPath)) {
+    assertPrivateStoreFileShape(lstatSync(lockPath));
+    runWindowsAclBatch([directoryOp, { action: 'verify', path: lockPath, directory: false }]);
+    assertPrivateStoreDirectoryShape(lstatSync(directory));
+    assertPrivateStoreFileShape(lstatSync(lockPath));
+    return;
+  }
+  const temporary = `${lockPath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  let created = false;
+  try {
+    writeFileSync(temporary, '', { encoding: 'utf8', flag: 'wx' });
+    runWindowsAclBatch([directoryOp, { action: 'apply', path: temporary, directory: false }]);
+    assertPrivateStoreDirectoryShape(lstatSync(directory));
+    assertPrivateStoreFileShape(lstatSync(temporary));
+    try {
+      linkSync(temporary, lockPath);
+      created = true;
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error;
+    }
+  } finally {
+    rmSync(temporary, { force: true, maxRetries: 3, retryDelay: 50 });
+  }
+  if (created) assertPrivateStoreFileShape(lstatSync(lockPath));
+  else assertPrivateStoreFile(lstatSync(lockPath), env, lockPath);
 }
 
 function ensurePrivateStoreDirectory(directory, env = process.env) {

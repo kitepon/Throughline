@@ -132,8 +132,23 @@ flowchart TD
 | [cli/codex-threads](../../src/cli/codex-threads.mjs):parseArgs/run/renderReport | thread-indexの読取結果をlimit/project/allで返す | 返した結果を自動trimの対象には選ばない |
 | [transcript-usage](../../src/transcript-usage.mjs):inferContextWindowSize/readLatestUsage/clearUsageCache | Stop/monitor/doctorから利用。Claude assistantの最新API input+cache値とoutput参考値、model/実測又はhint由来windowを返す。path毎cacheはprocess memory | size+mtime一致時再利用、1M判定はprocess内でsticky。無path/不存在null、stat/read失敗はcallerへ、JSON不正行は飛ばす。同期readerにcancel無し |
 | [token-estimator](../../src/token-estimator.mjs):estimateTokens | nullは0、それ以外はceil(length/4)の推定 | API実測/モデルtokenizerとは別。stateを保存しない |
-| [l1-backend-recovery](../../src/l1-backend-recovery.mjs):l1BackendRecoveryPath/noteL1BackendFailure/noteL1BackendSuccess | Codex Stop→private回復file。最初/最後の失敗時刻とreportedだけを持ち、24時間復帰していない状態を固定runtime診断へ。成功でfile削除し報告済みか返す | raw理由は別hook log。読書失敗はstderrのみでhook結果は変えない。temp→renameのfinallyでtempを削除。複数callerの同時更新排他は無い |
+| [l1-backend-recovery](../../src/l1-backend-recovery.mjs):l1BackendRecoveryPath/noteL1BackendFailure/noteL1BackendSuccess | Codex Stop→private回復file。最初/最後の失敗時刻とreportedだけを持ち、24時間復帰していない状態を固定runtime診断へ。成功時、reportedならcallerの`resolve`を呼び、recorded/disabledの時だけfile削除。それ以外は`first_failure_at: null`で残し、次の成功でやり直す（下の状態表、ADR 0087） | raw理由は別hook log。読書失敗はstderrのみでhook結果は変えない。temp→renameのfinallyでtempを削除。複数callerの同時更新排他は無い |
 | [spike-transcript-writer](../../src/spike-transcript-writer.mjs):spikeInject/generateSpikeTracer/readLastUuid/buildUserLine/buildAssistantLine | prompt-submitの明示spike marker経路から記憶をJSONLへappend/fsync、uuid chainと独立tracerを作る実験機能 | 通常handoff注入とは別の副作用。書込途中は追記が残り得てrollback無し。fdはfinallyでclose |
+
+`l1-backend-recovery.json` の状態（再起動をまたいで残る。ADR 0087）:
+
+| 状態 | 出来事 | 次の状態 |
+| --- | --- | --- |
+| 無し | 失敗 | 失敗中（reported=false） |
+| 無し | 成功 | 無し |
+| 失敗中 | 失敗（24時間未満） | 失敗中（reportedは変えない） |
+| 失敗中 | 失敗（24時間以上） | 失敗中（reported=true）、runtime errorを記録 |
+| 失敗中（reported=false）・壊れたfile | 成功 | 無し |
+| 失敗中（reported=true）・解決待ち | 成功、resolveがrecorded/disabled | 無し |
+| 失敗中（reported=true）・解決待ち | 成功、resolveがそれ以外か例外 | 解決待ち（first_failure_at=null） |
+| 解決待ち | 失敗 | 失敗中（いまから24時間、reported=true） |
+| 壊れたfile | 失敗 | 失敗中（reported=false） |
+| どの状態も | 書き換えの失敗・process終了 | 直前のfileが残り、次の成功でやり直す |
 
 ## Runtime error: 観測・受領・解決・保持
 
@@ -164,7 +179,7 @@ flowchart TD
 
 | 実file/関数 | 責任・状態所有と返却 | 保持/取消/不明/cleanup |
 | --- | --- | --- |
-| [runtime-error-store](../../src/runtime-error-store.mjs):observeRuntimeError/runtimeErrorFingerprint/readRuntimeErrorSnapshot | 許可code/contextのみ、固定template由来fingerprintで累計。発生版/sequenceを更新、再発でopenへ。snapshotは最大256件、公開field/最新発生bindingだけ投影 | collectionは製品configのみ。raw例外/任意field拒否、schema/順序/uniqueness/権限を検証。context sidecarの部分確定を隠さない |
+| [runtime-error-store](../../src/runtime-error-store.mjs):observeRuntimeError/runtimeErrorFingerprint/readRuntimeErrorSnapshot | 許可code/contextのみ、固定template由来fingerprintで累計。発生版/sequenceを更新、再発でopenへ。snapshotは最大256件、公開field/最新発生bindingだけ投影 | collectionは製品configのみ。raw例外/任意field拒否、schema/順序/uniqueness/権限を検証。context sidecarの部分確定を隠さない。Windowsはdir+lockと、storeとsidecarの適用をそれぞれ1回のPowerShellで行い（全temp適用後にrename）、観測子processの期限は15秒（POSIXは5秒、context付き10秒） |
 | 同:resolveRuntimeError/reopenRuntimeError/acknowledgeRuntimeErrors/compactRuntimeErrors | expectedCursor指定時は最新観測と一致した時だけresolve。ackは単調でhigh watermark以下、compactはack済みresolvedかつ30日期限超のみ | ackは業務解決ではない。新発生を古いsnapshotで解決しない。未受領/open/期限内は消さない |
 | 同:withStoreLock/writePrivateStateFile/writeRuntimeErrorPrivateConfig/ensurePrivateStoreDirectory | 製品private dir/file、symlink拒否、POSIX owner/mode又はWindows ACL helper。prepared tempをrename、finallyでtemp除去/lock rollback/close | SQLite lock5秒。公開cancel無し、process killで全finallyは保証されない |
 | 同:defaultRuntimeErrorConfigPath/defaultRuntimeErrorStorePath/isRuntimeErrorCollectionEnabled/setRuntimeErrorCollectionEnabled/getRuntimeErrorDiagnostics | CLI/observer/report→収集config/保存先、明示boolean保存、bounded診断 | 不正/未存在設定はdisabled。setはprivate writer、diagnosticsは不読をunavailableとして返す。reporting設定を連動させない |
@@ -185,7 +200,7 @@ flowchart TD
 | --- | --- | --- |
 | [app-dirs](../../src/os/app-dirs.mjs):windowsLocalAppData/xdgConfigHome/xdgStateHome | [storage-roots](../../src/storage-roots.mjs)だけが呼ぶ。`THROUGHLINE_HOME`未指定時の保存先基底（[ADR 0073](../adr/0073-storage-location-and-export-contract.md)） | path生成だけ、fileは開かない |
 | storage-roots:dataRoot/appStateRoot/appConfigRoot/storageLocations と [cli/storage](../../src/cli/storage.mjs):run/exportStorage | 全保存先のpath決定。`storage locate`/`storage export`の公開口 | locateは読まず作らない。exportは空でない先・source内の先を拒否し何も書かない。SQLiteは`VACUUM INTO`、他は1回のopenで複写。失敗時の途中dirは呼び手が消す |
-| [windows-acl](../../src/os/windows-acl.mjs):isWindows/applyAndVerifyWindowsAcl/verifyWindowsAcl/createWindowsPrivateFile | receipt/runtime private writer→platform判定/PowerShell ACL適用と読戻し/新規公開 | prepared tempへACLを検証してhardlink、EEXISTはfalse、finallyでtemp削除。15秒guard |
+| [windows-acl](../../src/os/windows-acl.mjs):isWindows/applyAndVerifyWindowsAcl/verifyWindowsAcl/createWindowsPrivateFile/runWindowsAclBatch | receipt/runtime private writer→platform判定/PowerShell ACL適用と読戻し/新規公開 | prepared tempへACLを検証してhardlink、EEXISTはfalse、finallyでtemp削除。runtime-error-storeは、間に並行の境界が無い操作だけを1回のPowerShellにまとめる（ADR 0087）。まとめた中の1件の失敗は全体の失敗。適用の Set-Acl の非終了エラーでは落とさず、直後に読み直した ACL で合否を決める。15秒guard |
 | vscode-task:detectVsCode/detectIndent/hasMonitorTask/resolveThroughlineBin/buildSetupNotice/shouldRecommendGitignore | ensureMonitorTaskFile→環境/JSON/配布bin存在/案内/ignore推奨を計算 | bin解決失敗null、利用者JSONC/設定保持、案内文生成だけでhostを再読込しない。ignore照会はfileを読むが書き換えない |
 | cli/install:resolveThroughlineOnPath | installの案内→PATH/PATHEXTの最初に存在するPATH項目を返す | 存在照会であり実行/版/実体の同一性は保証しない |
 
