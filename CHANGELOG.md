@@ -14,7 +14,6 @@ shipped to npm but were not individually tagged on GitHub.
 
 ### Added
 
-- `throughline captured --host <antigravity|codex> --session <id> --json`: a read-only check that everything in the host's own log is stored in the database (ADR 0085).
 - `throughline antigravity-capture --session <id> --json`: stores what is missing from a recorded Antigravity conversation that will not run again (ADR 0086).
 - `throughline detail --full`: `detail` now shortens a single Antigravity tool output above 50,000 characters and prints the command that shows it whole.
 

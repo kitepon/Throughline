@@ -54,7 +54,7 @@ stored.
 | --- | --- | --- |
 | absent | closed | inserted |
 | present | new user and answer texts contain the stored ones | grown; `created_at` stays; Stop drops its L1 summary |
-| present | otherwise | unchanged; `captured` answers `no` |
+| present | otherwise | unchanged |
 | tool output present | `steps/<n>/output.txt` adds text | replaced by the longer output that contains it |
 
 The output of a tool row is its log text, plus the text of `steps/<step_index>/output.txt` when the log

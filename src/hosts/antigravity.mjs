@@ -1,7 +1,5 @@
 import { existsSync, lstatSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-import { fileURLToPath } from 'node:url';
 import { antigravityHome } from '../host-homes.mjs';
 import { openDb } from '../db.mjs';
 import { writeBaton } from '../baton.mjs';
@@ -53,15 +51,14 @@ function closeTurn(groups, finalLast) {
     assistantAt, groups: groups.map((group) => group.rows) };
 }
 
-/** A transcript as closed turns, the groups still open at the end, and the rows before the first input. */
-function readTurns(transcript) {
+/** All closed turns of a transcript, in order. A message that joins a working turn is part of that turn. */
+export function parseAntigravityTurns(transcript) {
   const groups = [];
-  const leading = [];
   for (const line of transcript.split('\n')) {
     if (!line.trim()) continue;
     const row = JSON.parse(line);
     if (row?.type === 'USER_INPUT' && row.source === 'USER_EXPLICIT') groups.push({ user: row, rows: [] });
-    (groups.at(-1)?.rows ?? leading).push(row);
+    groups.at(-1)?.rows.push(row);
   }
   const turns = [];
   let open = [];
@@ -73,26 +70,19 @@ function readTurns(transcript) {
       open = [];
     }
   }
-  return { turns, open, leading };
-}
-
-/** All closed turns of a transcript, in order. A message that joins a working turn is part of that turn. */
-export function parseAntigravityTurns(transcript) {
-  return readTurns(transcript).turns;
+  return turns;
 }
 
 /**
  * Antigravity keeps the whole text of a large, truncated or background output only in steps/<n>/output.txt.
  * The path is built from the conversation folder and the step number, never from text a tool printed.
  */
-function withStepOutput(text, row, { stepsDir, read, unreadable }) {
+function withStepOutput(text, row, { stepsDir, unreadable }) {
   if (typeof text !== 'string' || !Number.isSafeInteger(row.step_index) || row.step_index < 0) return text;
   const path = join(stepsDir, String(row.step_index), 'output.txt');
   try {
-    const stat = lstatSync(path);
-    if (!stat.isFile()) return text;
+    if (!lstatSync(path).isFile()) return text;
     const whole = readFileSync(path, 'utf8');
-    read?.({ path, size: stat.size, mtimeMs: stat.mtimeMs });
     return text.includes(whole.trim()) ? text : `${text}\n\n${whole}`;
   } catch (error) {
     if (error.code !== 'ENOENT') unreadable(error); // this row keeps its log text; the others go on
@@ -229,78 +219,6 @@ function storeToolRows(db, { target, sessionId, conversationId, turns, output })
 const logUnreadableStep = (error) => logHookFailure('HOOK_ANTIGRAVITY_STEP_OUTPUT',
   new Error(`step output unreadable: ${error.code ?? error.name}`));
 
-/** Turns with user text or tool calls that capture does not store (throughline captured). */
-function uncapturedOf({ open, leading }) {
-  const toolCallCount = (rows) => rows.reduce((sum, row) => sum + (isPlanner(row) ? row.tool_calls?.length ?? 0 : 0), 0);
-  const uncaptured = { turns: 0, user_inputs: 0, tool_calls: 0 };
-  if (leading.some((row) => row?.source === 'MODEL')) {
-    uncaptured.turns += 1;
-    uncaptured.tool_calls += toolCallCount(leading);
-  }
-  for (const group of open) {
-    const input = promptOf(group).trim() ? 1 : 0;
-    const calls = toolCallCount(group.rows);
-    if (!input && !calls) continue;
-    uncaptured.turns += 1;
-    uncaptured.user_inputs += input;
-    uncaptured.tool_calls += calls;
-  }
-  return uncaptured;
-}
-
-// conversation_summaries.db has no published interface: this is the only, read-only, access to it.
-// A missing file, table or column means no evidence.
-function conversationMeta(conversationId) {
-  let db;
-  try {
-    db = new DatabaseSync(join(antigravityHome(), 'conversation_summaries.db'), { readOnly: true });
-    db.exec('PRAGMA busy_timeout = 2000');
-    const row = db.prepare(`SELECT workspace_uris, parent_conversation_id, spawner_conversation_id, step_count
-      FROM conversation_summaries WHERE conversation_id = ?`).get(conversationId);
-    if (!row) return null;
-    let workspaces = [];
-    try {
-      workspaces = JSON.parse(row.workspace_uris).map((uri) => fileURLToPath(uri));
-    } catch { /* an unreadable list proves no workspace */ }
-    return {
-      workspaces,
-      subagent: Boolean(row.parent_conversation_id || row.spawner_conversation_id),
-      zeroSteps: Number(row.step_count) === 0,
-    };
-  } catch {
-    return null;
-  } finally {
-    db?.close();
-  }
-}
-
-/** The rows capture should have produced from this conversation's log (throughline captured). */
-export function antigravityCaptureSource(conversationId) {
-  const logs = brainLogs(conversationId);
-  const path = logIn(logs);
-  return {
-    path,
-    meta: () => conversationMeta(conversationId),
-    read() {
-      const parsed = readTurns(readFileSync(path, 'utf8'));
-      const files = [];
-      const output = { stepsDir: stepsDirOf(logs), read: (file) => files.push(file),
-        unreadable: (error) => { throw error; } };
-      const bodies = [];
-      const details = [];
-      for (const turn of parsed.turns) {
-        bodies.push({ turnNumber: turn.number, role: 'user', text: turn.prompt },
-          { turnNumber: turn.number, role: 'assistant', text: turn.answer });
-        for (const block of toolBlocks(turn, conversationId, output)) {
-          details.push({ kind: block.kind, inputText: block.input_text, outputText: block.output_text,
-            sourceId: block.source_id });
-        }
-      }
-      return { bodies, details, uncaptured: uncapturedOf(parsed), files, matchBySourceId: true };
-    },
-  };
-}
-
 /**
  * The Stop hook's store step for a conversation already in the database (`throughline antigravity-capture`): no new
  * session, baton, L1 summary or updated_at. Identity comes from the stored row, never from this environment.
@@ -316,7 +234,7 @@ export function recaptureAntigravity(conversationId) {
     if (!path) return counts('source_missing');
     let turns;
     try {
-      turns = readTurns(readFileSync(path, 'utf8')).turns;
+      turns = parseAntigravityTurns(readFileSync(path, 'utf8'));
     } catch {
       throw new Error('E_ANTIGRAVITY_TRANSCRIPT');
     }

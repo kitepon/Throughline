@@ -189,7 +189,6 @@ function antigravityBox(t) {
       assert.equal(run.status, 0, run.stderr);
     },
     recapture: (extra) => json(['antigravity-capture', '--session', id, '--json'], extra),
-    captured: () => json(['captured', '--host', 'antigravity', '--session', id, '--json']),
     query: (statement) => {
       const db = new DatabaseSync(join(env.THROUGHLINE_HOME, 'throughline.db'));
       try { return db.prepare(statement).all(); } finally { db.close(); }
@@ -223,14 +222,12 @@ test('Antigravity messages that join a working turn are stored with it, with eve
   assert.equal(answer.text, 'interim answer\n\nfinal answer');
   assert.equal(ask.turn_number, 5);
   assert.deepEqual(outputsOf(box), ['r1', 'r2'], 'a call without a result does not shift the next group');
-  assert.equal(box.captured().turns.uncaptured, 1);
 
   // The open group is closed by a later message; its narration counts because it is final then.
   box.log([...rows, user('fifth'), say('done')]);
   box.stop();
   assert.equal(bodiesOf(box).length, 4);
   assert.equal(bodiesOf(box)[2].text, ['fourth', 'fifth'].join(MARK));
-  assert.equal(box.captured().captured, 'yes');
   const handoff = JSON.parse(box.cli(['handoff-context', '--session', `antigravity:${box.id}`, '--json']).stdout).context;
   assert.match(handoff, /最新ユーザー指示\*\* \[[0-9:]+\]: (fifth|（全文は下の)/);
 });
@@ -266,7 +263,6 @@ test('Antigravity stored turns only grow; antigravity-capture keeps summaries an
   box.log([user('ask'), say('another answer')]);
   box.stop();
   assert.equal(bodiesOf(box)[1].text, 'first answer\n\nsecond answer');
-  assert.equal(box.captured().reason, 'conversation_behind');
 
   // Stop drops the summary of a turn whose text grew.
   box.log([...rows, say('second answer'), say('third answer')]);
@@ -295,14 +291,13 @@ test('Antigravity whole step outputs are stored, completed later, and shortened 
   assert.ok(outputs.includes(`The output was large and was saved to: file:///nowhere\n\n${long}`));
   assert.ok(outputs.includes('whole already'));
   assert.ok(outputs.includes('see file:///etc/passwd'));
-  assert.equal(box.captured().captured, 'yes');
 
   box.step(3, 'finished later');
-  assert.equal(box.captured().reason, 'tool_rows_behind');
   box.stop();
   assert.ok(outputsOf(box).includes('Tool is running as a background task\n\nfinished later'));
   rmSync(join(box.brain, 'steps', '3'), { recursive: true });
-  assert.equal(box.captured().captured, 'yes', 'a step file that disappeared later is not a difference');
+  box.stop();
+  assert.ok(outputsOf(box).includes('Tool is running as a background task\n\nfinished later'), 'a disappeared step file shortens nothing');
 
   const at = new Date(bodiesOf(box)[0].created_at);
   const short = box.cli(['detail', `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`]);
@@ -323,11 +318,9 @@ test('Antigravity: one unreadable step file affects only its row, and it is comp
   box.stop();
   assert.deepEqual(outputsOf(box), ['first preview', 'second preview\n\nsecond whole']);
   assert.match(readFileSync(join(box.env.THROUGHLINE_HOME, 'logs', 'hook-failures.log'), 'utf8'), /HOOK_ANTIGRAVITY_STEP_OUTPUT/);
-  assert.equal(box.captured().reason, 'source_unreadable');
   chmodSync(locked, 0o600);
   box.stop();
   assert.equal(outputsOf(box)[0], 'first preview\n\nfirst whole');
-  assert.equal(box.captured().captured, 'yes');
 });
 
 test('detail shortens only Antigravity outputs above 50,000 characters, also from a fork environment capture', (t) => {

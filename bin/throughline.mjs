@@ -131,9 +131,6 @@ switch (cmd) {
   case 'antigravity-capture':
     process.exitCode = (await import('../src/cli/antigravity-capture.mjs')).run(rest);
     break;
-  case 'captured':
-    process.exitCode = (await import('../src/cli/captured.mjs')).run(rest);
-    break;
   case 'handoff-preview':
     await (await import('../src/cli/handoff-preview.mjs')).run(rest);
     break;
@@ -384,10 +381,6 @@ Usage:
                                 --full prints long Antigravity tool outputs whole
   throughline detail --clone <id> [<time>] [--project <path>]
                               The same for one seat clone (all its turns without <time>)
-  throughline captured --host <antigravity|codex> --session <id> --json
-                              Read-only check that everything in the host's own
-                              log is stored in the database (yes, partial, no,
-                              not_applicable or unknown, with counts only)
   throughline antigravity-capture --session <conversation id> --json
                               Store the missing turns and tool rows of a
                               recorded Antigravity conversation from its log

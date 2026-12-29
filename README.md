@@ -935,7 +935,6 @@ actual reply body remain intact.
 | `throughline handoff-preview --session <id>`   | Print a Codex-facing `throughline_handoff` JSON projection    |
 | `throughline handoff-context (--session <id> \| --project <path>) --json` | Print the SessionStart inheritance context without moving memory rows. Project mode selects the newest captured session with dialogue, supports `--disclosure silent`, and returns `empty` when no dialogue exists. Session mode may add a project-bound supplement inside the same 9,500-character budget |
 | `throughline turn-ingest --json` | Store completed turns from a host without hooks (BellTeam `gemini-web`). See the [wire contract](docs/architecture/turn-ingest.md) |
-| `throughline captured --host <antigravity\|codex> --session <id> --json` | Read-only: is everything in the host's own log stored? (see [Capture check](#capture-check)) |
 | `throughline latest-session --project <absolute-path> --json` | Read the latest session id strictly scoped to one project; opens the existing database read-only and returns `empty` when the project has no captured session |
 | `throughline grok-continue --session <id>` | Spawn a person-facing Grok seat whose first user text is the handoff-context body. cwd is the source session `project_path`. Does not spawn without ready context. No `--rules`. macOS Terminal only |
 | `throughline codex-capture --codex-thread-id <id>` | Capture active Codex rollout turns into a `codex:<thread_id>` DB session |
@@ -1309,31 +1308,6 @@ the current project's merge chain so Claude only sees turns from its own
 project history.
 
 ---
-
-## Capture check
-
-`throughline captured --host <antigravity|codex> --session <host session id> --json` answers whether everything in the host's own log is stored in the database. It re-reads the log with the parser capture uses and compares row by row. It writes nothing.
-
-```json
-{"schema":"throughline.captured.v1","host":"codex","session":"<id>","captured":"no","reason":"conversation_behind",
- "turns":{"source":12,"missing":0,"different":1,"uncaptured":0},"uncaptured":{"user_inputs":0,"tool_calls":0},
- "tool_rows":{"source":80,"missing":2},"other_rows_missing":4,"source":{"size":123456,"mtime_ms":1798550000000}}
-```
-
-| `captured` | `reason` (first match wins) | Meaning |
-| --- | --- | --- |
-| `unknown` | `source_missing` | No log for this id, and no `not_applicable` reason holds |
-| `unknown` | `source_unreadable` | Read or parse failure, a corrupt row, too large to read, or more than one log for the id |
-| `unknown` | `source_changed` | The log changed during the check |
-| `unknown` | `store_unavailable` | The database is missing, busy, unreadable, or not at the current schema |
-| `not_applicable` | `own_summary_run`, `subagent`, `empty` | The session is not in the database, and the host's data shows it is Throughline's own summary run, a subagent, or has no user text or model work |
-| `no` | `not_recorded`, `conversation_behind`, `tool_rows_behind` | Not in the database; a finished turn is missing or differs; or a tool input or output is missing |
-| `partial` | `turns_not_captured` | Everything finished is stored, but some turns with user text or tool calls are not stored by capture |
-| `yes` | `complete` | Everything in the log is stored: message text and tool inputs identical, tool outputs compared after capture removes terminal control codes and overwritten progress lines (an Antigravity output also counts when the stored one contains it, including the whole text in `steps/<n>/output.txt`) |
-
-`other_rows_missing` counts thinking, image and system rows and never changes the answer. The output holds counts only. Every answer exits 0; invalid arguments exit 1 with `E_CAPTURED_ARGS` on stderr. A consumer that deletes logs should check again immediately before each delete.
-
-Time per call on a Linux server (768 Antigravity and 3,267 Codex recorded conversations): Antigravity median under 0.01 s, largest conversation (208 MB of step outputs) 2.0 s; Codex median 0.05 s, largest log (187 MB) 1.3 s.
 
 ## Spotter auditor context (read-only)
 
