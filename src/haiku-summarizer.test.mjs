@@ -1,9 +1,9 @@
 import './test-env.mjs'; // keeps a direct `node --test` off the seat's live data roots (ADR 0078 follow-up)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { testTempDir } from './test-temp-dir.mjs';
 
 // haiku-summarizer は import の時に homedir() から隔離 cwd の道を決める。
@@ -186,6 +186,62 @@ test('summarizeToL1: unknown host mode is an explicit error', () => {
       }),
     /requires a known host/,
   );
+});
+
+test('summarizeToL1: an agy run removes the conversation it created, brain folder first; failures keep the result', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tl-l1-agy-'));
+  const calls = join(dir, 'calls');
+  const id = 'ec33ebf9-0cba-4100-8142-c61503f6c587';
+  const brain = join(TEST_HOME, '.gemini', 'antigravity-cli', 'brain', id);
+  const outside = join(dir, 'outside');
+  try {
+    const agy = makeBin(dir, 'agy', `import { appendFileSync, existsSync } from 'node:fs';
+const args = process.argv.slice(2);
+if (args[0] === 'conversations') {
+  appendFileSync(${JSON.stringify(calls)}, args.join(' ') + ' brain=' + existsSync(${JSON.stringify(brain)}) + '\\n');
+  process.exit(process.env.FAKE_CLEAN_EXIT ? 1 : 0);
+}
+if (args[args.indexOf('--output-format') + 1] !== 'json') process.exit(3);
+process.stdout.write(process.env.FAKE_OUTPUT);
+process.exit(Number(process.env.FAKE_EXIT ?? 0));
+`);
+    mkdirSync(outside);
+    writeFileSync(join(outside, 'keep'), 'x');
+    const run = (output, env = {}, link = false) => {
+      rmSync(calls, { force: true });
+      rmSync(brain, { recursive: true, force: true });
+      mkdirSync(dirname(brain), { recursive: true });
+      if (link) symlinkSync(outside, brain, 'junction');
+      else mkdirSync(brain);
+      const value = summarizeToL1('raw turn', { host: 'antigravity',
+        env: { ...process.env, THROUGHLINE_AGY_CLI_BIN: agy, FAKE_OUTPUT: output, ...env } });
+      return { value, cleaned: existsSync(calls) ? readFileSync(calls, 'utf8') : null };
+    };
+    const ok = JSON.stringify({ response: 'agy summary', conversation_id: id });
+    const expected = `conversations clean --yes ${id} brain=false\n`;
+
+    const success = run(ok);
+    assert.equal(success.value.summary, 'agy summary');
+    assert.equal(success.cleaned, expected);
+    const failed = run(ok, { FAKE_EXIT: '2' });
+    assert.equal(failed.value.reason, 'exit_2');
+    assert.equal(failed.cleaned, expected);
+    assert.equal(run(ok, { FAKE_CLEAN_EXIT: '1' }).value.summary, 'agy summary');
+    const linked = run(ok, {}, true);
+    assert.equal(linked.value.summary, 'agy summary');
+    assert.ok(existsSync(join(outside, 'keep')), 'a symlinked brain folder is not followed');
+    for (const [output, reason] of [['plain text', 'invalid_output'], [JSON.stringify({ response: '' }), 'empty_output']]) {
+      const other = run(output);
+      assert.equal(other.value.reason, reason);
+      assert.equal(other.value.summary, 'raw turn');
+      assert.equal(other.cleaned, null);
+      assert.ok(existsSync(brain));
+    }
+    assert.equal(run(JSON.stringify({ response: 'kept', conversation_id: '../x' })).cleaned, null);
+    assert.equal(run(JSON.stringify({ response: 'no id' })).value.summary, 'no id');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('summarizeToL1: codex-primary uses Codex CLI backend', () => {

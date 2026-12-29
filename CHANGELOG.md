@@ -10,6 +10,16 @@ shipped to npm but were not individually tagged on GitHub.
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-29
+
+### Added
+
+- `throughline captured --host <antigravity|codex> --session <id> --json`: a read-only check that everything in the host's own log is stored in the database (ADR 0085).
+
+### Fixed
+
+- Antigravity L1 summary runs no longer leave a saved conversation behind: the conversation each run creates is removed when it ends.
+
 ## [0.28.1] - 2026-12-28
 
 ### Fixed
@@ -3168,7 +3178,8 @@ two attempts, instrument first instead of patching again.
 
 ---
 
-[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.28.1...HEAD
+[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.29.0...HEAD
+[0.29.0]: https://github.com/kitepon/Throughline/compare/v0.28.1...v0.29.0
 [0.28.1]: https://github.com/kitepon/Throughline/compare/v0.28.0...v0.28.1
 [0.28.0]: https://github.com/kitepon/Throughline/compare/v0.27.3...v0.28.0
 [0.27.3]: https://github.com/kitepon/Throughline/compare/v0.27.2...v0.27.3

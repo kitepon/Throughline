@@ -1,11 +1,15 @@
-import { readFileSync, statSync } from 'node:fs';
-import { basename, dirname, isAbsolute } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import { antigravityHome } from '../host-homes.mjs';
 import { openDb } from '../db.mjs';
 import { writeBaton } from '../baton.mjs';
 import { registerPendingHandoff } from '../pending-handoff.mjs';
 import { resolveMergeTarget } from '../session-merger.mjs';
 import { runLazyL1Step } from '../l1-step.mjs';
 import { backfillDetails } from '../detail-backfill.mjs';
+import { extractDetailBlocks } from '../transcript-reader.mjs';
 import { sameProjectPath } from '../project-path.mjs';
 import { cloneIdentityFromEnv, markCloneSession, markForkSessionFromEnv, resolveCloneIdentity } from '../session-kind.mjs';
 import { TURN_START_PROMPT } from '../turn-start.mjs';
@@ -30,9 +34,10 @@ function completedTurn({ user, assistant, rows }) {
   return { number: user.step_index + 1, prompt, answer: assistant.content, userAt, assistantAt, rows };
 }
 
-/** All completed turns of a transcript, in order. */
-export function parseAntigravityTurns(transcript) {
+/** A transcript as one group per user input, plus the rows before the first input. */
+function groupRows(transcript) {
   const groups = [];
+  const leading = [];
   let group;
   for (const line of transcript.split('\n')) {
     if (!line.trim()) continue;
@@ -43,9 +48,14 @@ export function parseAntigravityTurns(transcript) {
     } else if (group && row?.type === 'PLANNER_RESPONSE' && row.source === 'MODEL') {
       group.assistant = row;
     }
-    group?.rows.push(row);
+    (group?.rows ?? leading).push(row);
   }
-  return groups.map(completedTurn).filter(Boolean);
+  return { groups, leading };
+}
+
+/** All completed turns of a transcript, in order. */
+export function parseAntigravityTurns(transcript) {
+  return groupRows(transcript).groups.map(completedTurn).filter(Boolean);
 }
 
 const imageBlocks = (row) => (Array.isArray(row?.media) ? row.media : [])
@@ -81,6 +91,77 @@ function toolEntries(rows, conversationId) {
       ...images,
     ] } }];
   });
+}
+
+const toolCallCount = (rows) => rows.reduce((sum, row) => sum +
+  (row?.type === 'PLANNER_RESPONSE' && row.source === 'MODEL' ? row.tool_calls?.length ?? 0 : 0), 0);
+
+/** Turns with user text or tool calls that capture does not store (throughline captured). */
+function uncapturedOf({ groups, leading }) {
+  const uncaptured = { turns: 0, user_inputs: 0, tool_calls: 0 };
+  if (leading.some((row) => row?.source === 'MODEL')) {
+    uncaptured.turns += 1;
+    uncaptured.tool_calls += toolCallCount(leading);
+  }
+  for (const group of groups) {
+    if (completedTurn(group)) continue;
+    const input = typeof group.user.content === 'string' && group.user.content.trim() ? 1 : 0;
+    const calls = toolCallCount(group.rows);
+    if (!input && !calls) continue;
+    uncaptured.turns += 1;
+    uncaptured.user_inputs += input;
+    uncaptured.tool_calls += calls;
+  }
+  return uncaptured;
+}
+
+// conversation_summaries.db has no published interface: this is the only, read-only, access to it.
+// A missing file, table or column means no evidence.
+function conversationMeta(conversationId) {
+  let db;
+  try {
+    db = new DatabaseSync(join(antigravityHome(), 'conversation_summaries.db'), { readOnly: true });
+    db.exec('PRAGMA busy_timeout = 2000');
+    const row = db.prepare(`SELECT workspace_uris, parent_conversation_id, spawner_conversation_id, step_count
+      FROM conversation_summaries WHERE conversation_id = ?`).get(conversationId);
+    if (!row) return null;
+    let workspaces = [];
+    try {
+      workspaces = JSON.parse(row.workspace_uris).map((uri) => fileURLToPath(uri));
+    } catch { /* an unreadable list proves no workspace */ }
+    return {
+      workspaces,
+      subagent: Boolean(row.parent_conversation_id || row.spawner_conversation_id),
+      zeroSteps: Number(row.step_count) === 0,
+    };
+  } catch {
+    return null;
+  } finally {
+    db?.close();
+  }
+}
+
+/** The rows capture should have produced from this conversation's log (throughline captured). */
+export function antigravityCaptureSource(conversationId) {
+  const logs = join(antigravityHome(), 'brain', conversationId, '.system_generated', 'logs');
+  const path = ['transcript_full.jsonl', 'transcript.jsonl'].map((name) => join(logs, name)).find(existsSync) ?? null;
+  return {
+    path,
+    meta: () => conversationMeta(conversationId),
+    read() {
+      const parsed = groupRows(readFileSync(path, 'utf8'));
+      const bodies = [];
+      const details = [];
+      for (const turn of parsed.groups.map(completedTurn).filter(Boolean)) {
+        bodies.push({ turnNumber: turn.number, role: 'user', text: turn.prompt },
+          { turnNumber: turn.number, role: 'assistant', text: turn.answer });
+        for (const block of extractDetailBlocks(toolEntries(turn.rows, conversationId), { turnNumber: turn.number })) {
+          details.push({ kind: block.kind, inputText: block.input_text, outputText: block.output_text });
+        }
+      }
+      return { bodies, details, uncaptured: uncapturedOf(parsed) };
+    },
+  };
 }
 
 function projectOf({ conversationId, workspacePaths, cwd }) {

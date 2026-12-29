@@ -495,6 +495,7 @@ Throughline state をまだ書いていない現在セッションも表示で�
 | `throughline remote-ingest --fork --json` | 読み取り専用の分身 (fork) の席の差分を受け取る。本文に `sessionKind: "fork"`・`parentSessionId`・任意の `forkId` が要る。fork は自動の短期記憶に入らない (0.18.0 から) |
 | `throughline turn-ingest --json` | hook を持たない host（BellTeam の `gemini-web`）の完了ターンを保存する。[契約](docs/architecture/turn-ingest.md) |
 | `throughline remote-handoff-context --bot <id> --json` | Return this remote Bot's recent short-term memory using the existing silent 9,500-character renderer. Local memory is unchanged |
+| `throughline captured --host <antigravity\|codex> --session <id> --json` | 読み取り専用。host自身の記録の中身がすべて保存済みかを答える（[保存の確認](#保存の確認)） |
 | `throughline latest-session --project <absolute-path> --json` | 指定した1プロジェクトだけを対象に直近セッションIDを読み取る。既存DBをread-onlyで開き、記録がなければ`empty`を返す |
 | `throughline grok-continue --session <id>` | handoff-context を初手 user 文にした対話 Grok 席を立てる。cwd は源の `project_path`。ready でなければ spawn しない。`--rules` なし。macOS Terminal のみ |
 | `throughline trim --dry-run --host codex` | Codex same-thread trim の dry-run preview |
@@ -604,6 +605,22 @@ DB作成・migration・baton消費・session merge・
 > auto pathだけを止め、`/tl` batonは止めません。
 
 ---
+
+## 保存の確認
+
+`throughline captured --host <antigravity|codex> --session <hostの会話ID> --json` は、host自身の記録の中身がすべてDBに保存されているかを答える。取り込みと同じ解析で記録を読み直し、行ごとに比べる。何も書き込まない。
+
+| `captured` | 意味 |
+| --- | --- |
+| `yes` | 記録の全部が同じ文で保存されている |
+| `partial` | 終わったターンはすべて保存されているが、取り込みの対象外のターン（発言か道具の呼び出しがある）が残る |
+| `no` | 会話がDBに無い、ターンが欠けているか違う、道具の入出力が欠けている |
+| `not_applicable` | DBに無く、Throughline自身の要約の実行・subagent・中身の無い会話だと分かる |
+| `unknown` | 記録が無い・読めない・確認中に変わった、またはDBが使えない |
+
+出力は件数だけで、会話の文は含まない。どの答えでも終了0、引数が不正なら終了1（stderrに `E_CAPTURED_ARGS`）。記録を削除する側は、削除の直前にもう一度確認する。理由の一覧と出力の形は[英語版のCapture check](README.md#capture-check)を参照。
+
+1回の時間（Linuxサーバー、記録済みのAntigravity 768件・Codex 3,267件）: Antigravityは中央値0.01秒未満、最大の記録（30 MB）で0.23秒。Codexは中央値0.05秒、最大の記録（187 MB）で1.3秒。
 
 ## 複数projectのobserver確認
 

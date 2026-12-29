@@ -10,6 +10,10 @@ export function claudeConfigDir(env = process.env) {
   return fromEnv(env.CLAUDE_CONFIG_DIR) ?? join(homedir(), '.claude');
 }
 
+export function antigravityHome() {
+  return join(homedir(), '.gemini', 'antigravity-cli');
+}
+
 export function codexHome(env = process.env) {
   return fromEnv(env.CODEX_HOME) ?? join(homedir(), '.codex');
 }

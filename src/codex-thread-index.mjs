@@ -182,7 +182,7 @@ export function rolloutStatOf(stat) {
   return [String(stat.dev), String(stat.ino), Number(stat.size), String(stat.mtimeNs), String(stat.ctimeNs)];
 }
 
-function findRolloutFiles(root) {
+export function findRolloutFiles(root) {
   if (!existsSync(root)) return [];
 
   const out = [];
@@ -233,7 +233,7 @@ function pruneSessionMetaCache(cache, rollouts) {
   for (const path of cache.entries.keys()) if (!live.has(path)) { cache.entries.delete(path); cache.dirty = true; }
 }
 
-function readSessionMeta(path) {
+export function readSessionMeta(path) {
   const firstLine = readFirstLine(path);
   if (!firstLine?.trim()) return null;
   try {

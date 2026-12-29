@@ -2,8 +2,8 @@ import { CODEX_AUX_DETAIL_KINDS, CodexTailFallback, parseCodexRolloutFile } from
 import { bumpWriteSeq, deleteCursor, readCursorRow, readValidCursor, writeCursor } from './codex-capture-cursor.mjs';
 import { readCodexHandoffState } from './hosts/codex-handoff-state.mjs';
 import { sameProjectPath } from './project-path.mjs';
-import { isAbsolute } from 'node:path';
-import { defaultCodexHome, findCodexThreadCandidate } from './codex-thread-index.mjs';
+import { isAbsolute, join } from 'node:path';
+import { defaultCodexHome, findCodexThreadCandidate, findRolloutFiles, readSessionMeta } from './codex-thread-index.mjs';
 import { markCloneSession, markForkSession, resolveCloneIdentity } from './session-kind.mjs';
 import {
   CODEX_SESSION_PREFIX,
@@ -170,6 +170,36 @@ function captureParsedRollout(db, { candidate, sessionId, projectPath, now, fork
   // Not enumerable: results are printed as JSON and compared by value.
   Object.defineProperty(result, 'parsedRollout', { value: parsed, enumerable: false });
   return result;
+}
+
+/** The rows capture should have produced from this thread's rollout (throughline captured). */
+export function codexCaptureSource(threadId, { codexHome = defaultCodexHome() } = {}) {
+  const id = threadId.toLowerCase();
+  const found = findRolloutFiles(join(codexHome, 'sessions')).filter((rollout) => rollout.threadId === id);
+  if (found.length > 1) throw new Error('E_CAPTURED_AMBIGUOUS');
+  const path = found[0]?.path ?? null;
+  return {
+    path,
+    meta() {
+      const meta = path ? readSessionMeta(path) : null;
+      return meta && {
+        workspaces: typeof meta.cwd === 'string' ? [meta.cwd] : [],
+        subagent: Boolean(meta.source?.subagent),
+        zeroSteps: false,
+      };
+    },
+    read() {
+      // trackBoundaries reads a Buffer, so a rollout beyond V8's string limit is still readable.
+      const parsed = parseCodexRolloutFile(path, { trackBoundaries: true });
+      if (parsed.stats.corruptRows > 0) throw new Error('E_CAPTURED_CORRUPT_ROW');
+      const sessionId = buildCodexThroughlineSessionId(id);
+      return {
+        bodies: buildBodyRowsFromActiveTurns(parsed.activeTurns, { sessionId }),
+        details: dropIgnoredDuplicates(buildDetailRowsFromActiveTurns(parsed.activeTurns, { sessionId })),
+        uncaptured: { turns: 0, user_inputs: 0, tool_calls: 0 },
+      };
+    },
+  };
 }
 
 function sameCursorRow(a, b) {
