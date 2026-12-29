@@ -247,7 +247,8 @@ test('Windows ACL batch: rejects invalid operations before starting PowerShell a
   assert.ok(!script.includes(path));
   assert.match(script, /\$ErrorActionPreference = 'Stop'/);
   assert.match(script, /@\(ConvertFrom-Json -InputObject \$env:THROUGHLINE_ACL_OPS\)/);
-  assert.equal(script.match(/-Acl [^\n;]*-ErrorAction Stop/g).length, 3);
+  assert.equal(script.match(/\$acl=\$null; \$acl=Get-Acl [^\n;]*-ErrorAction Stop/g).length, 2);
+  assert.match(script, /Set-Acl [^\n;]*-ErrorAction Continue/);
   assert.equal(JSON.parse(calls[0].options.env.THROUGHLINE_ACL_OPS)[0].path, path);
 });
 
@@ -259,7 +260,7 @@ test('Windows ACL batch: applies and verifies real files, and fails on one that 
   assert.throws(() => runWindowsAclBatch([{ action: 'verify', path: first, directory: false }]));
   runWindowsAclBatch([{ action: 'apply', path: first, directory: false }]);
   runWindowsAclBatch([{ action: 'apply', path: second, directory: false }, { action: 'verify', path: first, directory: false }]);
-  assert.ok(verifyWindowsPrivateAcl(second));
+  verifyWindowsPrivateAcl(second);
 });
 
 test('runtime error store: factory reporting fields cannot enable product collection', () => {

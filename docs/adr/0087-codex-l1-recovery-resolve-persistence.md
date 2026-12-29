@@ -19,6 +19,9 @@ ADR 0041 の6を、次に置き換える。
 2. その間の失敗は、そこから新しい24時間として数える。
 3. runtime error store の Windows ACL は、並行の境界が無い操作だけを1回の PowerShell にまとめる。
    `storePath` の検証は、今までどおり `BEGIN IMMEDIATE` の後に行う。
+   適用の `Set-Acl` は `-ErrorAction Continue` のままにし、`$acl` を空にしてから読み戻した結果で合否を決める。
+   非昇格の account では、保護済みの対象への適用し直しが `SeSecurityPrivilege` の非終了エラーを出すため
+   （CI run 52572934855）。
 4. Windows の観測子 process の期限は15秒。POSIX は変えない。
 
 ## Consequences
