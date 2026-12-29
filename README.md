@@ -366,7 +366,7 @@ cross-client measurements and upstream report are recorded in the archived
 
 Both paths inject the **same** curated memory (push/pull design, ADR 0016):
 
-- A **"現在地 (latest exchange)"** anchor (added in v0.4.12) re-surfaces the
+- A **"現在地 (latest exchange)"** anchor re-surfaces the
   most recent user directive and the most recent assistant turn directly under
   the header, each truncated to 600 characters
 - A **pull guidance section** (always present) with ready-to-run
@@ -788,7 +788,7 @@ Example output:
   Codex states use `host: "codex"`, keep `transcriptPath: null`, and store the
   Codex rollout path separately as `rolloutPath` so the Claude transcript parser
   is never pointed at a Codex rollout.
-- **Non-blocking Claude Stop hook (v0.3.22+).** The Claude Stop hook is registered with
+- **Non-blocking Claude Stop hook.** The Claude Stop hook is registered with
   `"async": true` so `throughline process-turn` runs in the background and
   does not delay Claude's reply from reaching you. L1 summarization can run
   the host's own CLI; this subprocess may take seconds
@@ -811,8 +811,7 @@ no-ops. Once per project it inspects `.vscode/tasks.json`:
 
 - **No file yet** → creates one with a single `Throughline Monitor` task, and
   emits a one-time `<system-reminder>` to stdout so Claude tells you a
-  **Developer: Reload Window** is needed to activate the `folderOpen` task once
-  (v0.3.19+).
+  **Developer: Reload Window** is needed to activate the `folderOpen` task once.
 - **Plain JSON with other tasks** → appends the monitor task, preserves your
   existing entries, `version`, and indentation (same notice fires once).
 - **JSONC (comments or trailing commas)** → does not touch the file. Prints a
@@ -880,7 +879,7 @@ Values are trimmed and case-insensitive. A switch that is set to anything else i
 
 ## Commands
 
-The published version is shown by the npm badge at the top, the development version is in `package.json`, and per-version changes are in [CHANGELOG.md](CHANGELOG.md).Throughline supports Claude Code, Codex,
+The published version is shown by the npm badge at the top, the development version is in `package.json`, and per-version changes are in [CHANGELOG.md](CHANGELOG.md). Throughline supports Claude Code, Codex,
 Grok, Cursor, and Antigravity CLI as documented above. The versioned, read-only
 `handoff-context` boundary opens only an existing database and leaves baton
 state, session ownership, and memory rows unchanged. Factory diagnostics,
@@ -966,7 +965,7 @@ failure; the updater never stops a conversation. Recovery backups are kept under
 `~/.throughline/recovery/package-updates/`. See
 [Windows update recovery](docs/adr/0071-windows-update-with-live-terminals.md).
 
-Versions before v0.10.5 do not contain `self-update`. Upgrade those versions
+If your installed version has no `self-update` command, upgrade it
 once with `npm install --global throughline@latest`, then run
 `throughline self-update`. Later updates use `throughline self-update` alone.
 
@@ -1370,7 +1369,7 @@ Schema (canonical: `CURRENT_VERSION` in `src/db.mjs`):
 - `skeletons` — L1 one-liners, keyed by `(session_id, origin_session_id, turn, role)`
 - `bodies` — L2 verbatim text (user + assistant), same key shape. The user row's `turn_start` (`prompt` / `self` / `unknown`, added in v11) records how the turn started; rows captured before v11 are `NULL`
 - `details` — L3 records with `kind` column (`tool_input` / `tool_output` / `system` / `image` / `thinking`) and `source_id` for idempotent re-processing
-- `handoff_batons` — one row per `project_path`, with `session_id` and `created_at`. Written by the `UserPromptSubmit` hook for `/tl`. A compatibility `/clear` branch remains in the hook, but tested built-in `/clear` commands are not forwarded to it. The next new session consumes and deletes an eligible baton at its **first user prompt**, if it was born within the 1-hour TTL. (v8 dropped the `memo_text` column when memo was retired in v0.4.0.)
+- `handoff_batons` — one row per `project_path`, with `session_id` and `created_at`. Written by the `UserPromptSubmit` hook for `/tl`. A compatibility `/clear` branch remains in the hook, but tested built-in `/clear` commands are not forwarded to it. The next new session consumes and deletes an eligible baton at its **first user prompt**, if it was born within the 1-hour TTL. (v8 dropped the `memo_text` column when memo was retired.)
 - `pending_handoffs` — one row per newborn session (`session_id` PK, `project_path`, `source`, `auto_predecessor_id`, `created_at`). Registered by `SessionStart`, consumed exactly once by the session's first `UserPromptSubmit`. Rows belonging to ghost sessions are never consumed and stay behind harmlessly (a few hundred bytes each). Added in v9 (ADR 0014).
 - `room_turns` — one row per external room message (`project_path`, `room_id`, `message_id`, `speaker`, `text`); the public `room-context` command reads the latest three messages through the given ID. Added in v10.
 - `injection_log` — audit trail of injection events
@@ -1510,7 +1509,7 @@ of `throughline.mjs`). For shared repositories, add one of these to
 
 Throughline detects this and prints a one-time recommendation when it first
 creates / merges / repairs the file. (You don't have to follow the advice —
-v0.3.23+ auto-repairs stale absolute paths anyway, so committing is not
+Throughline auto-repairs stale absolute paths anyway, so committing is not
 catastrophic.)
 
 **Cross-environment `.vscode/tasks.json` errors after switching machines**
@@ -1563,9 +1562,8 @@ node src/token-monitor.mjs
 
 When any Throughline hook fires for the first time in a folder, it
 auto-generates `.vscode/tasks.json` with an absolute path to the monitor
-executable for the current machine. The file is **gitignored** (since v0.4.1)
-because the absolute path is per-machine. Reload the VS Code window after
-the first generation to pick up the auto-start task.
+executable for the current machine. The file is **gitignored** because the absolute
+path is per-machine. Reload the VS Code window after the first generation to pick up the auto-start task.
 
 ---
 
