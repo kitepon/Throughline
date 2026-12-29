@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "mode": "narrowed",
+  "tests": [
+    "src/os/claude-terminal.test.mjs",
+    "src/os/codex-runtime.test.mjs",
+    "src/os/open-url.test.mjs",
+    "src/os/portable-spawn-sync.test.mjs",
+    "src/os/pty-run.test.mjs",
+    "src/os/resolve-program.test.mjs",
+    "src/hosts/claude.test.mjs",
+    "src/hosts/hook-commands.test.mjs",
+    "src/cli/install.test.mjs",
+    "src/cli/doctor.test.mjs",
+    "src/cli/self-update.test.mjs",
+    "src/cli/storage.test.mjs",
+    "src/cli/grok-continue.test.mjs"
+  ]
+}

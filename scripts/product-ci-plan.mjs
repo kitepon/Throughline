@@ -58,18 +58,36 @@ export function classifyPaths(paths) {
   });
 }
 
-export function verifyResults({ classifyResult, fullResult, productChange }) {
+export function verifyResults({ classifyResult, productChange, environments, resultsByEnv }) {
   if (classifyResult !== 'success') {
     throw new Error(`変更分類jobが成功していません: ${classifyResult || '結果なし'}`);
   }
-  if (productChange === 'true' && fullResult === 'success') return;
-  if (productChange === 'false' && fullResult === 'skipped') return;
   if (productChange !== 'true' && productChange !== 'false') {
     throw new Error(`変更分類の出力が不正です: ${productChange || '出力なし'}`);
   }
-  throw new Error(
-    `選択計画と実行結果が一致しません: product_change=${productChange}, full=${fullResult || '結果なし'}`,
-  );
+  const planned = productChange === 'true' ? parsePlannedEnvironments(environments) : [];
+  for (const environment of ALL_ENVIRONMENTS) {
+    const expected = planned.includes(environment) ? 'success' : 'skipped';
+    const actual = resultsByEnv[environment];
+    if (actual !== expected) {
+      throw new Error(
+        `選択計画と実行結果が一致しません: product_change=${productChange}, ${environment}=${actual || '結果なし'}`,
+      );
+    }
+  }
+}
+
+function parsePlannedEnvironments(environments) {
+  let parsed;
+  try {
+    parsed = JSON.parse(environments);
+  } catch {
+    parsed = null;
+  }
+  if (!Array.isArray(parsed) || parsed.length === 0 || parsed.some((name) => !ALL_ENVIRONMENTS.includes(name))) {
+    throw new Error(`計画の環境一覧が不正です: ${environments || '出力なし'}`);
+  }
+  return parsed;
 }
 
 export function selectTestFiles(changedPaths, root = process.cwd()) {
@@ -249,8 +267,13 @@ function main() {
   if (mode === 'verify') {
     verifyResults({
       classifyResult: process.env.CLASSIFY_RESULT,
-      fullResult: process.env.FULL_RESULT,
       productChange: process.env.PRODUCT_CHANGE,
+      environments: process.env.ENVIRONMENTS,
+      resultsByEnv: {
+        'linux-workstation': process.env.LINUX_RESULT,
+        'windows-native': process.env.WINDOWS_RESULT,
+        'macos-native': process.env.MACOS_RESULT,
+      },
     });
     process.stdout.write('CI result: 選択計画と実行結果が一致しました\n');
     return;
