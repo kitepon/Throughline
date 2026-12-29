@@ -128,6 +128,9 @@ switch (cmd) {
     process.exitCode = exitCode;
     break;
   }
+  case 'antigravity-capture':
+    process.exitCode = (await import('../src/cli/antigravity-capture.mjs')).run(rest);
+    break;
   case 'captured':
     process.exitCode = (await import('../src/cli/captured.mjs')).run(rest);
     break;
@@ -377,13 +380,17 @@ Usage:
   throughline recall (--l2 --last <N> | --l1 [--skip <N>] [--last <N>]) --session <id> --before <ISO8601> [--db <path>]
                               Read-only memory pull that the injected guidance points to
   throughline detail <time>     Retrieve L2+L3 detail for a turn (e.g. 14:23:05, 14:23-14:30,
-                                or 2026-10-04T14:23:05 for a turn on another day)
+                                or 2026-10-04T14:23:05 for a turn on another day);
+                                --full prints long Antigravity tool outputs whole
   throughline detail --clone <id> [<time>] [--project <path>]
                               The same for one seat clone (all its turns without <time>)
   throughline captured --host <antigravity|codex> --session <id> --json
                               Read-only check that everything in the host's own
                               log is stored in the database (yes, partial, no,
                               not_applicable or unknown, with counts only)
+  throughline antigravity-capture --session <conversation id> --json
+                              Store the missing turns and tool rows of a
+                              recorded Antigravity conversation from its log
   throughline handoff-preview   Print Codex-facing throughline_handoff JSON
   throughline handoff-context (--session <id> | --project <path>) --json
                               Print the exact inheritance context without

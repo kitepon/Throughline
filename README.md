@@ -903,7 +903,8 @@ actual reply body remain intact.
 | `throughline uninstall`                        | Remove Throughline-managed hooks (Claude, Codex, Grok, Cursor, Antigravity CLI), the slash commands, and the `$throughline` Codex skill |
 | `throughline monitor [--all] [--session <id>]` | Run the multi-session token monitor                          |
 | `throughline monitor --diag`                   | Dump TTY/columns/env diagnostics (for debugging monitor render bugs) |
-| `throughline detail [<date>T]<time>`           | Retrieve L2 body text and L3 tool I/O for a turn (see below) |
+| `throughline detail [<date>T]<time>`           | Retrieve L2 body text and L3 tool I/O for a turn (see below). An Antigravity tool output above 50,000 characters is shortened; `--full` prints it whole |
+| `throughline antigravity-capture --session <id> --json` | Store the missing turns and tool rows of a recorded Antigravity conversation from its log |
 | `throughline recall --l2\|--l1 --session <id> --before <ISO> ...` | Pull older memory referenced by the injection's guidance section (read-only; the exact command is baked into each injection) |
 | `throughline caveat-context --session <id> --project <root> --json` | Return three completed dialogue turns and available Thinking for Caveat, without tool logs; `--host claude\|codex --transcript <path>` checks freshness |
 | `throughline room-context --json`              | Record a room turn from JSON stdin and return the latest three turns through that message as `throughline.room_context.v1` |
@@ -1328,11 +1329,11 @@ project history.
 | `not_applicable` | `own_summary_run`, `subagent`, `empty` | The session is not in the database, and the host's data shows it is Throughline's own summary run, a subagent, or has no user text or model work |
 | `no` | `not_recorded`, `conversation_behind`, `tool_rows_behind` | Not in the database; a finished turn is missing or differs; or a tool input or output is missing |
 | `partial` | `turns_not_captured` | Everything finished is stored, but some turns with user text or tool calls are not stored by capture |
-| `yes` | `complete` | Everything in the log is stored with identical text |
+| `yes` | `complete` | Everything in the log is stored: message text and tool inputs identical, tool outputs compared after capture removes terminal control codes and overwritten progress lines (an Antigravity output also counts when the stored one contains it, including the whole text in `steps/<n>/output.txt`) |
 
 `other_rows_missing` counts thinking, image and system rows and never changes the answer. The output holds counts only. Every answer exits 0; invalid arguments exit 1 with `E_CAPTURED_ARGS` on stderr. A consumer that deletes logs should check again immediately before each delete.
 
-Time per call on a Linux server (768 Antigravity and 3,267 Codex recorded conversations): Antigravity median under 0.01 s, largest log (30 MB) 0.23 s; Codex median 0.05 s, largest log (187 MB) 1.3 s.
+Time per call on a Linux server (768 Antigravity and 3,267 Codex recorded conversations): Antigravity median under 0.01 s, largest conversation (208 MB of step outputs) 2.0 s; Codex median 0.05 s, largest log (187 MB) 1.3 s.
 
 ## Spotter auditor context (read-only)
 

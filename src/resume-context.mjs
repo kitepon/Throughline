@@ -25,6 +25,7 @@
 import { buildHandoffRecord } from './handoff-record.mjs';
 import { groupL3ByTurn, buildPartsSummary } from './l3-summary.mjs';
 import { CLAUDE_FORWARD_MARK } from './claude-forward.mjs';
+import { MID_TURN_INPUT_MARK } from './transcript-reader.mjs';
 
 const RESUME_HEADER_TEMPLATE = (turnCount, handoffDisclosure) =>
   `## Throughline: 直前スレッドの継続応答用コンテキスト（${turnCount} ターン分の文脈を保持）\n` +
@@ -177,7 +178,9 @@ function buildResumeSections(
   const addAnchor = (label, row) => {
     if (!row) return;
     anchorRefs.push({ index: anchorLines.length, row, ref: `**${label}** [${row.time}]: ${ANCHOR_REF_TEXT(row)}` });
-    anchorLines.push(`**${label}** [${row.time}]: ${truncateForAnchor(row.text)}`);
+    // A turn with mid-turn input shows its newest message, not the request that started it.
+    const text = row.role === 'user' ? row.text.split(`\n\n${MID_TURN_INPUT_MARK}\n`).at(-1) : row.text;
+    anchorLines.push(`**${label}** [${row.time}]: ${truncateForAnchor(text)}`);
   };
   addAnchor('最新ユーザー指示', latest.latestUser);
   addAnchor('直前のアシスタント', latest.latestAssistant);

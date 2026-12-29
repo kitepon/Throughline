@@ -99,23 +99,18 @@ test('a handed-off session is still found under its successor', () => {
 });
 
 test('turns capture does not store answer partial', () => {
-  const joined = [user('joined by the next message'), call(), result('r')];
+  const unanswered = [user('joined by the next message'), call(), result('r')];
   const cases = {
-    middle: [...turn, ...joined, ...turn],
     end: [...turn, user('cancelled')],
-    toolEnded: [...turn, ...joined],
+    toolEnded: [...turn, ...unanswered],
     beforeFirstInput: [call(), result('r'), ...turn],
-    interimStored: [...turn, call(), result('r')],
   };
   for (const [name, rows] of Object.entries(cases)) {
-    const id = newId();
-    writeLog(id, name === 'interimStored' ? turn : rows);
-    stop(id);
-    if (name === 'interimStored') writeLog(id, rows);
-    const value = check(id);
+    const value = check(captured(rows));
     assert.deepEqual(answerOf(value), ['partial', 'turns_not_captured'], name);
     assert.equal(value.turns.uncaptured, 1, name);
   }
+  assert.deepEqual(answerOf(check(captured([...turn, ...unanswered, ...turn]))), ['yes', 'complete']);
 });
 
 test('unrecorded conversations: not_recorded, not_applicable and source_missing', () => {

@@ -31,6 +31,7 @@ function detailKey(kind, input, output) {
 
 /** The stored rows of one session, read in one transaction. */
 function readStore(sessionId, log, dbPath) {
+  const bySource = new Map();
   const db = openReadOnlyDb(dbPath);
   try {
     if (db.prepare('PRAGMA user_version').get().user_version !== CURRENT_VERSION) throw new Error('E_CAPTURED_SCHEMA');
@@ -43,14 +44,17 @@ function readStore(sessionId, log, dbPath) {
       const { target } = resolveMergeTarget(db, sessionId);
       for (const row of db.prepare('SELECT turn_number, role, text FROM bodies WHERE session_id = ? AND origin_session_id = ?')
         .iterate(target, sessionId)) bodies.set(`${row.turn_number}:${row.role}`, row.text);
-      for (const row of db.prepare('SELECT kind, input_text, output_text FROM details WHERE session_id = ? AND origin_session_id = ?')
-        .iterate(target, sessionId)) {
+      for (const row of db.prepare(`SELECT kind, input_text, output_text, source_id FROM details
+        WHERE session_id = ? AND origin_session_id = ?`).iterate(target, sessionId)) {
         const key = detailKey(row.kind, row.input_text, row.output_text);
         details.set(key, (details.get(key) ?? 0) + 1);
+        if (log.matchBySourceId) {
+          bySource.set(row.source_id, { key, kind: row.kind, output: row.kind === 'tool_output' ? row.output_text : null });
+        }
       }
     }
     db.exec('COMMIT');
-    return { recorded, bodies, details };
+    return { recorded, bodies, details, bySource };
   } finally {
     db.close();
   }
@@ -68,15 +72,32 @@ function compare(log, store) {
   let toolSource = 0;
   let toolMissing = 0;
   let otherMissing = 0;
-  for (const row of log.details) {
-    const tool = isToolRow(row.kind);
-    if (tool) toolSource += 1;
-    const key = detailKey(row.kind, row.inputText, row.outputText);
+  const count = (row, found) => {
+    if (isToolRow(row.kind)) {
+      toolSource += 1;
+      if (!found) toolMissing += 1;
+    } else if (!found) otherMissing += 1;
+  };
+  const take = (key) => {
     const left = store.details.get(key) ?? 0;
     if (left > 0) store.details.set(key, left - 1);
-    else if (tool) toolMissing += 1;
-    else otherMissing += 1;
+    return left > 0;
+  };
+  // Antigravity rows are matched by source id first: a stored tool output that contains the expected one counts,
+  // so a step file that has disappeared since does not turn the answer into `no`.
+  const byContent = [];
+  for (const row of log.details) {
+    const stored = store.bySource?.get(row.sourceId);
+    if (!stored) {
+      byContent.push(row);
+      continue;
+    }
+    take(stored.key);
+    count(row, stored.kind === row.kind && (row.kind === 'tool_output'
+      ? Boolean(stored.output?.includes(row.outputText))
+      : stored.key === detailKey(row.kind, row.inputText, row.outputText)));
   }
+  for (const row of byContent) count(row, take(detailKey(row.kind, row.inputText, row.outputText)));
   const states = [...turns.values()];
   return {
     turns: {
@@ -138,9 +159,15 @@ export function checkCaptured({ host, session, dbPath, beforeRecheck }) {
   } catch { /* store stays null: store_unavailable, unless the log also changed */ }
   if (log) {
     beforeRecheck?.();
-    let after = null;
-    try { after = statOf(source.path); } catch { /* gone: changed */ }
-    if (after?.size !== before.size || after.mtimeMs !== before.mtimeMs) return answer('unknown', 'source_changed');
+    const changed = [{ path: source.path, ...before }, ...(log.files ?? [])].some((file) => {
+      try {
+        const after = statOf(file.path);
+        return after.size !== file.size || after.mtimeMs !== file.mtimeMs;
+      } catch {
+        return true; // gone
+      }
+    });
+    if (changed) return answer('unknown', 'source_changed');
   }
   if (!store) return answer('unknown', 'store_unavailable');
 

@@ -15,9 +15,14 @@ shipped to npm but were not individually tagged on GitHub.
 ### Added
 
 - `throughline captured --host <antigravity|codex> --session <id> --json`: a read-only check that everything in the host's own log is stored in the database (ADR 0085).
+- `throughline antigravity-capture --session <id> --json`: stores what is missing from a recorded Antigravity conversation that will not run again (ADR 0086).
+- `throughline detail --full`: `detail` now shortens a single Antigravity tool output above 50,000 characters and prints the command that shows it whole.
 
 ### Fixed
 
+- A message sent to a working Antigravity conversation is stored with the turn it joined; it was missing from `recall`, `detail` and the handoff. The "latest user instruction" line shows the newest message of such a turn (also for Claude mid-turn input).
+- An Antigravity turn woken again by a background task keeps every complete answer instead of only the first.
+- Large, truncated and background tool outputs of Antigravity are stored whole, not only the shortened log text.
 - Antigravity L1 summary runs no longer leave a saved conversation behind: the conversation each run creates is removed when it ends.
 
 ## [0.28.1] - 2026-12-28

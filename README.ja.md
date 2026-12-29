@@ -468,7 +468,8 @@ Throughline state をまだ書いていない現在セッションも表示で�
 | `throughline uninstall` | Throughline が登録した hook（Claude・Codex・Grok・Cursor・Antigravity CLI）、slash command、Codex の `$throughline` skill を削除 |
 | `throughline monitor` | マルチセッション監視を起動 |
 | `throughline monitor --diag` | TTY/columns/env 診断ダンプ (描画バグ切り分け用) |
-| `throughline detail [<日付>T]<時刻>` | あるターンの L2 本文と L3 ツール I/O を取得 (Claude が使う)。日付を省くと、今日から遡って、その時刻のターンがある最も新しい日を対象にする |
+| `throughline detail [<日付>T]<時刻>` | あるターンの L2 本文と L3 ツール I/O を取得 (Claude が使う)。日付を省くと、今日から遡って、その時刻のターンがある最も新しい日を対象にする。Antigravityの5万字を超える道具の出力は前後だけを出し、`--full` で全部を出す |
+| `throughline antigravity-capture --session <id> --json` | 記録済みのAntigravityの会話で欠けているターンと道具の行を、記録から保存する |
 | `throughline recall --l2\|--l1 --session <id> --before <ISO> ...` | 注入の案内セクションが指す古い記憶を pull (read-only、正確なコマンドは注入に焼き込み済み) |
 | `throughline doctor` | Node バージョン、hook 登録状況、DB、PATH をチェック |
 | `throughline doctor --trim --host claude` | trim boundary と手動手順を診断 |
@@ -612,7 +613,7 @@ DB作成・migration・baton消費・session merge・
 
 | `captured` | 意味 |
 | --- | --- |
-| `yes` | 記録の全部が同じ文で保存されている |
+| `yes` | 記録の全部が保存されている（発言と道具の入力は同じ文。道具の出力は端末の制御文字などを除いた形で比べる） |
 | `partial` | 終わったターンはすべて保存されているが、取り込みの対象外のターン（発言か道具の呼び出しがある）が残る |
 | `no` | 会話がDBに無い、ターンが欠けているか違う、道具の入出力が欠けている |
 | `not_applicable` | DBに無く、Throughline自身の要約の実行・subagent・中身の無い会話だと分かる |
@@ -620,7 +621,7 @@ DB作成・migration・baton消費・session merge・
 
 出力は件数だけで、会話の文は含まない。どの答えでも終了0、引数が不正なら終了1（stderrに `E_CAPTURED_ARGS`）。記録を削除する側は、削除の直前にもう一度確認する。理由の一覧と出力の形は[英語版のCapture check](README.md#capture-check)を参照。
 
-1回の時間（Linuxサーバー、記録済みのAntigravity 768件・Codex 3,267件）: Antigravityは中央値0.01秒未満、最大の記録（30 MB）で0.23秒。Codexは中央値0.05秒、最大の記録（187 MB）で1.3秒。
+1回の時間（Linuxサーバー、記録済みのAntigravity 768件・Codex 3,267件）: Antigravityは中央値0.01秒未満、最大の会話（step出力208 MB）で2.0秒。Codexは中央値0.05秒、最大の記録（187 MB）で1.3秒。
 
 ## 複数projectのobserver確認
 
