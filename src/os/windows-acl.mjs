@@ -78,12 +78,9 @@ function spawnWindowsAcl(script, variables) {
   if (pwsh === null) throw new Error('Windows owner-only ACL verification failed');
   const result = childProcess.spawnSync(pwsh, ['-NoProfile', '-NonInteractive', '-Command', script], {
     env: { ...process.env, ...variables },
-    stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8', timeout: WINDOWS_ACL_TIMEOUT_MS, windowsHide: true,
+    stdio: 'ignore', timeout: WINDOWS_ACL_TIMEOUT_MS, windowsHide: true,
   });
-  if (result.status !== 0) {
-    process.stdout.write(`ACLDEBUG status=${result.status} ${String(result.stderr).replace(/\s+/g, ' ').slice(0, 900)}\n`);
-    throw new Error('Windows owner-only ACL verification failed');
-  }
+  if (result.status !== 0) throw new Error('Windows owner-only ACL verification failed');
 }
 
 const WINDOWS_ACL_VERIFY_SCRIPT = String.raw`
@@ -116,5 +113,5 @@ if($op.action -eq 'apply'){
 ` + WINDOWS_ACL_VERIFY_SCRIPT + String.raw`
 }else{exit 40}
 }
-} catch { [Console]::Error.WriteLine($_.ToString()); exit 40 }
+} catch { exit 40 }
 `;
