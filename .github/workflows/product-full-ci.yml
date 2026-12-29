@@ -45,6 +45,8 @@ jobs:
       environments: ${{ steps.changes.outputs.environments }}
       test_scope: ${{ steps.changes.outputs.test_scope }}
       test_files: ${{ steps.changes.outputs.test_files }}
+      mac_scope_verified: ${{ steps.mac.outputs.mac_scope_verified }}
+      mac_scope_json: ${{ steps.mac.outputs.mac_scope_json }}
     steps:
       - name: checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -60,6 +62,24 @@ jobs:
           DISPATCH_BASE: ${{ inputs.comparison_base }}
           REQUESTED_ENVIRONMENT: ${{ inputs.environment }}
         run: node scripts/product-ci-plan.mjs plan
+      - name: macOS intake gate
+        id: mac
+        if: steps.changes.outputs.product_change == 'true' && contains(fromJSON(steps.changes.outputs.environments), 'macos-native')
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          MACOS_FULL: ${{ inputs.macos_full }}
+        run: |
+          gate="${{ runner.temp }}/testgate"
+          rm -rf "$gate"
+          git init -q "$gate"
+          git -C "$gate" fetch -q --depth 1 https://github.com/kitepon/testgate.git 112c18568e6e62f8d1cdf4405dbaadb6d2b1d93e
+          git -C "$gate" checkout -q FETCH_HEAD
+          override=()
+          # 全件への切替は workflow_dispatch で macos_full を指定した時だけ。
+          if [[ "$EVENT_NAME" == workflow_dispatch && "$MACOS_FULL" == true ]]; then override=(--override-full); fi
+          scope=$(node "$gate/bin/testgate.mjs" check-mac-scope --gha-annotations "${override[@]}")
+          printf 'mac_scope_verified=true\nmac_scope_json=%s\n' "$scope" >> "$GITHUB_OUTPUT"
       - name: documentation dependency install
         if: steps.changes.outputs.product_change == 'false' && inputs.dependency-command != ''
         shell: bash
@@ -74,55 +94,101 @@ jobs:
         run: |
           printf 'Markdown-only change: product full CI is not required.\n'
 
-  full:
+  linux:
     needs: classify
-    if: needs.classify.outputs.product_change == 'true'
+    if: needs.classify.outputs.product_change == 'true' && contains(fromJSON(needs.classify.outputs.environments), 'linux-workstation')
     env:
       PRODUCT_CI_TEST_SCOPE: ${{ needs.classify.outputs.test_scope }}
       PRODUCT_CI_TEST_FILES: ${{ needs.classify.outputs.test_files }}
-      PRODUCT_CI_MACOS_FULL: ${{ inputs.macos_full && '1' || '0' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        environment: ${{ fromJSON(needs.classify.outputs.environments) }}
     timeout-minutes: 30
-    runs-on: [self-hosted, factory, "${{ matrix.environment }}"]
+    runs-on: [self-hosted, factory, linux-workstation]
     steps:
       - name: checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
       - name: logical CPU parallelism
-        if: matrix.environment != 'windows-native'
         shell: bash
         run: |
           jobs=$(node -p "require('node:os').availableParallelism()")
           printf 'FACTORY_CI_JOBS=%s\n' "$jobs" >> "$GITHUB_ENV"
+      - name: dependency install
+        if: inputs.dependency-command != ''
+        shell: bash
+        run: ${{ inputs.dependency-command }}
+      - name: product full test
+        shell: bash
+        run: ${{ inputs.full-command }}
+
+  windows:
+    needs: classify
+    if: needs.classify.outputs.product_change == 'true' && contains(fromJSON(needs.classify.outputs.environments), 'windows-native')
+    env:
+      PRODUCT_CI_TEST_SCOPE: ${{ needs.classify.outputs.test_scope }}
+      PRODUCT_CI_TEST_FILES: ${{ needs.classify.outputs.test_files }}
+    timeout-minutes: 30
+    runs-on: [self-hosted, factory, windows-native]
+    steps:
+      - name: checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
       - name: logical CPU parallelism
-        if: matrix.environment == 'windows-native'
         shell: pwsh
         run: |
           $jobs = node -p "require('node:os').availableParallelism()"
           Add-Content -Path $env:GITHUB_ENV -Value "FACTORY_CI_JOBS=$jobs" -Encoding utf8
       - name: dependency install
-        if: inputs.dependency-command != '' && matrix.environment != 'windows-native'
-        shell: bash
-        run: ${{ inputs.dependency-command }}
-      - name: dependency install
-        if: inputs.dependency-command != '' && matrix.environment == 'windows-native'
+        if: inputs.dependency-command != ''
         shell: pwsh
         run: ${{ inputs.dependency-command }}
       - name: product full test
-        if: matrix.environment != 'windows-native'
-        shell: bash
-        run: ${{ inputs.full-command }}
-      - name: product full test
-        if: matrix.environment == 'windows-native'
         shell: pwsh
         run: ${{ inputs.full-command }}
 
+  macos:
+    needs: [classify, linux]
+    # linux が失敗したら共有の Mac を使わない。linux を含まない macos-native 単独の手動実行だけ例外。
+    if: >-
+      always() &&
+      needs.classify.result == 'success' &&
+      needs.classify.outputs.product_change == 'true' &&
+      needs.classify.outputs.mac_scope_verified == 'true' &&
+      contains(fromJSON(needs.classify.outputs.environments), 'macos-native') &&
+      (
+        needs.linux.result == 'success' ||
+        (
+          needs.linux.result == 'skipped' &&
+          github.event_name == 'workflow_dispatch' && inputs.environment == 'macos-native'
+        )
+      )
+    env:
+      PRODUCT_CI_TEST_SCOPE: ${{ needs.classify.outputs.test_scope }}
+      PRODUCT_CI_TEST_FILES: ${{ needs.classify.outputs.test_files }}
+      PRODUCT_CI_MAC_SCOPE_JSON: ${{ needs.classify.outputs.mac_scope_json }}
+      PRODUCT_CI_MACOS_FULL: ${{ inputs.macos_full && '1' || '0' }}
+    timeout-minutes: 30
+    runs-on: [self-hosted, factory, macos-native]
+    steps:
+      - name: checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+      - name: logical CPU parallelism
+        shell: bash
+        run: |
+          jobs=$(node -p "require('node:os').availableParallelism()")
+          printf 'FACTORY_CI_JOBS=%s\n' "$jobs" >> "$GITHUB_ENV"
+      - name: dependency install
+        if: inputs.dependency-command != ''
+        shell: bash
+        run: ${{ inputs.dependency-command }}
+      - name: product full test
+        shell: bash
+        run: ${{ inputs.full-command }}
+
   gate:
-    needs: [classify, full]
+    needs: [classify, linux, windows, macos]
     if: always()
     runs-on: [self-hosted, factory, linux-workstation]
     timeout-minutes: 5
@@ -133,6 +199,9 @@ jobs:
         shell: bash
         env:
           CLASSIFY_RESULT: ${{ needs.classify.result }}
-          FULL_RESULT: ${{ needs.full.result }}
           PRODUCT_CHANGE: ${{ needs.classify.outputs.product_change }}
+          ENVIRONMENTS: ${{ needs.classify.outputs.environments }}
+          LINUX_RESULT: ${{ needs.linux.result }}
+          WINDOWS_RESULT: ${{ needs.windows.result }}
+          MACOS_RESULT: ${{ needs.macos.result }}
         run: node scripts/product-ci-plan.mjs verify

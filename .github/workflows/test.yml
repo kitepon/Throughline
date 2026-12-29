@@ -45,6 +45,15 @@ jobs:
             echo '外部actionは40桁のcommit SHAへ固定してください。' >&2
             exit 1
           fi
+      - name: macOS CI stays behind the intake gate
+        shell: bash
+        run: |
+          gate="${{ runner.temp }}/testgate"
+          rm -rf "$gate"
+          git init -q "$gate"
+          git -C "$gate" fetch -q --depth 1 https://github.com/kitepon/testgate.git 112c18568e6e62f8d1cdf4405dbaadb6d2b1d93e
+          git -C "$gate" checkout -q FETCH_HEAD
+          node "$gate/bin/testgate.mjs" check-mac-scope --workflows-only --gha-annotations
 
   # 差分連動の単体試験（testgate、標準テンプレート docs/ci-template.md）。
   # 製品全体の検証は上の full（self-hosted、3環境）が担い、ここは PR の変更に関わる試験だけを流す。

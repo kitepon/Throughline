@@ -78,30 +78,49 @@ test('依存を確定できない変更は全テストへ広げる', () => {
   });
 });
 
-test('結果判定は選択されたfullの成功と文書時の明示skipだけを受け入れる', () => {
+const results = (linux, windows, macos) => ({
+  'linux-workstation': linux,
+  'windows-native': windows,
+  'macos-native': macos,
+});
+
+test('結果判定は計画環境の成功と計画外の明示skipだけを受け入れる', () => {
   assert.doesNotThrow(() => verifyResults({
     classifyResult: 'success',
-    fullResult: 'success',
     productChange: 'true',
+    environments: '["linux-workstation","windows-native"]',
+    resultsByEnv: results('success', 'success', 'skipped'),
   }));
   assert.doesNotThrow(() => verifyResults({
     classifyResult: 'success',
-    fullResult: 'skipped',
     productChange: 'false',
+    environments: '["linux-workstation"]',
+    resultsByEnv: results('skipped', 'skipped', 'skipped'),
   }));
 });
 
-test('結果判定は分類失敗と理由不明skipを拒否する', () => {
-  assert.throws(() => verifyResults({
-    classifyResult: 'failure',
-    fullResult: 'skipped',
-    productChange: '',
-  }), /変更分類jobが成功していません/u);
-  assert.throws(() => verifyResults({
+test('結果判定は分類失敗、不正な環境一覧、計画と違う結果を拒否する', () => {
+  const ok = {
     classifyResult: 'success',
-    fullResult: 'skipped',
     productChange: 'true',
-  }), /選択計画と実行結果が一致しません/u);
+    environments: '["linux-workstation","macos-native"]',
+    resultsByEnv: results('success', 'skipped', 'success'),
+  };
+  assert.doesNotThrow(() => verifyResults(ok));
+  assert.throws(() => verifyResults({ ...ok, classifyResult: 'failure' }), /変更分類jobが成功していません/u);
+  assert.throws(() => verifyResults({ ...ok, productChange: '' }), /変更分類の出力が不正です/u);
+  for (const environments of [undefined, '', '{', '[]', '{}', '["freebsd"]']) {
+    assert.throws(() => verifyResults({ ...ok, environments }), /環境一覧が不正です/u);
+  }
+  for (const resultsByEnv of [
+    results('success', 'skipped', 'skipped'),
+    results('failure', 'skipped', 'skipped'),
+    results('success', 'success', 'success'),
+    results('success', 'skipped', 'cancelled'),
+  ]) {
+    assert.throws(() => verifyResults({ ...ok, resultsByEnv }), /選択計画と実行結果が一致しません/u);
+  }
+  assert.throws(() => verifyResults({ ...ok, productChange: 'false' }), /選択計画と実行結果が一致しません/u);
 });
 
 test('plan入口はGit履歴から変更を分類してGitHub outputへ書く', async (t) => {
