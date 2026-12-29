@@ -362,7 +362,7 @@ VS Code:  baton無し + /clear source='clear' → transcriptのある直近前�
 
 両経路で同じ curated memory が注入されます（push/pull 設計、ADR 0016）:
 
-- **「現在地」アンカー** (v0.4.12〜) — 最新のユーザー指示と最新の assistant turn を
+- **「現在地」アンカー** — 最新のユーザー指示と最新の assistant turn を
   ヘッダ直下に再掲（各 600 字で切り詰め）
 - **pull 案内セクション**（無条件表示）— そのまま実行できる `throughline recall`
   コマンド。session id・ISO ms 境界・件数は注入時に焼き込み済み
@@ -403,7 +403,7 @@ adapter / projection として追加されます。
 Codex 側 trim (= same-thread context trim) は、診断・実験として明示した場合だけ
 `throughline trim --execute --host codex` で発火します。bare `$throughline` は
 `codex-handoff-start` による新スレッド handoff で、current thread をrollbackしません。
-Claude 側の `/tl-trim` slash command は v0.4.0 で廃止されました。current-work framing は
+Claude 側の `/tl-trim` slash command はありません。current-work framing は
 再開注入の Reading Contract / Continuation Instruction で同じ意図を
 継承しています。
 
@@ -503,7 +503,7 @@ Throughline state をまだ書いていない現在セッションも表示で�
 | `throughline status` | DB 統計表示 (sessions / skeletons / bodies / details) |
 | `throughline --version` | インストール済みバージョンを表示 |
 
-v0.10.4以前には `self-update` が存在しない。該当版からの初回だけ
+導入済みの版に `self-update` コマンドが無い場合は、初回だけ
 `npm install --global throughline@latest` を実行し、続けて
 `throughline self-update` を実行する。以後の更新は `throughline self-update` だけで完結する。
 
