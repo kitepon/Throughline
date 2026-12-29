@@ -16,6 +16,10 @@ on:
         description: 手動実行で比較する元commit/ref
         type: string
         required: true
+      macos_full:
+        description: macos-native でも全件試験を流す
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -83,7 +87,7 @@ jobs:
           git -C "${{ runner.temp }}/testgate" checkout -q FETCH_HEAD
           test "$(git -C "${{ runner.temp }}/testgate" rev-parse HEAD)" = "$TESTGATE_SHA"
           # 名指しのファイルは passthrough に落ちるので、単体は別実行にしてディレクトリだけ渡す。
-          node --test scripts/verify-release-commit.test.mjs
+          node --test scripts/verify-release-commit.test.mjs scripts/run-product-ci-tests.test.mjs
           node "${{ runner.temp }}/testgate/bin/testgate.mjs" run \
             --base "origin/${{ github.base_ref }}" \
             -- node --import ./src/test-env.mjs --test 'src/**/*.test.mjs'
@@ -131,6 +135,7 @@ jobs:
     with:
       environment: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'all' }}
       comparison_base: ${{ github.event_name == 'workflow_dispatch' && inputs.comparison_base || '' }}
+      macos_full: ${{ github.event_name == 'workflow_dispatch' && inputs.macos_full || false }}
       dependency-command: npm install --ignore-scripts --no-package-lock --no-audit --no-fund
       documentation-command: npm run verify:docs
       full-command: >-

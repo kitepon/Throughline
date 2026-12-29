@@ -26,6 +26,11 @@ on:
         required: false
         default: ""
         type: string
+      macos_full:
+        description: macos-native でも全件試験を流す
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -75,6 +80,7 @@ jobs:
     env:
       PRODUCT_CI_TEST_SCOPE: ${{ needs.classify.outputs.test_scope }}
       PRODUCT_CI_TEST_FILES: ${{ needs.classify.outputs.test_files }}
+      PRODUCT_CI_MACOS_FULL: ${{ inputs.macos_full && '1' || '0' }}
     strategy:
       fail-fast: false
       matrix:
