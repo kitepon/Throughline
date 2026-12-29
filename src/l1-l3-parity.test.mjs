@@ -183,7 +183,7 @@ const args = process.argv.slice(2);
 const at = args.indexOf('--prompt-file');
 fs.writeFileSync(${JSON.stringify(log)}, JSON.stringify({ args, cwd: process.cwd(), guard: process.env.THROUGHLINE_IN_L1_SUMMARIZER,
   promptFile: at < 0 ? null : fs.readFileSync(args[at + 1], 'utf8') }));
-process.stdout.write('short');`);
+process.stdout.write(args[args.indexOf('--output-format') + 1] === 'json' ? '{"response":"short"}' : 'short');`);
   const env = { ...process.env, THROUGHLINE_GROK_CLI_BIN: cli, THROUGHLINE_CURSOR_CLI_BIN: cli,
     THROUGHLINE_AGY_CLI_BIN: cli, THROUGHLINE_CLAUDE_CLI_BIN: cli };
   const call = (host, extra = {}) => {

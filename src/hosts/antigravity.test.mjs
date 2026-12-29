@@ -1,7 +1,7 @@
 import '../test-env.mjs'; // keeps a direct `node --test` off the seat's live data roots (ADR 0078 follow-up)
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -37,7 +37,7 @@ test('Antigravity Stop saves completed pairs to the public recent-project handof
   assert.equal(read().status, 'empty');
   const first = [
     row(0, 'USER_INPUT', 'USER_EXPLICIT', '<USER_REQUEST>\nFirst request\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\ninternal metadata\n</ADDITIONAL_METADATA>'),
-    row(1, 'PLANNER_RESPONSE', 'MODEL', 'Intermediate response'),
+    { ...row(1, 'PLANNER_RESPONSE', 'MODEL', 'Intermediate response'), tool_calls: [{ name: 'run_command', args: {} }] },
     row(2, 'RUN_COMMAND', 'MODEL', 'tool content'),
     row(3, 'PLANNER_RESPONSE', 'MODEL', 'Final first answer'),
   ];
@@ -152,4 +152,209 @@ test('Antigravity /tl hands the memory and tool I/O to the next new conversation
   assert.equal(details.filter(d => d.kind === 'thinking').length, 1);
   assert.equal(details.filter(d => d.kind === 'tool_input').length, 2);
   db.close(); // before the temp directory is removed (Windows)
+});
+
+// A project, a conversation folder under its own HOME, and the hook / CLI entry points.
+function antigravityBox(t) {
+  const root = mkdtempSync(join(tmpdir(), 'throughline-agy-box-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const project = join(root, 'project');
+  const id = 'ec33ebf9-0cba-4100-8142-c61503f6c589';
+  const brain = join(root, '.gemini', 'antigravity-cli', 'brain', id, '.system_generated');
+  const logs = join(brain, 'logs');
+  mkdirSync(logs, { recursive: true });
+  mkdirSync(project);
+  const env = { ...process.env, HOME: root, USERPROFILE: root, THROUGHLINE_HOME: join(root, 'memory') };
+  delete env.AITERM_AGENT_LAUNCH_ID;
+  const cli = (args, input, extra = {}) => spawnSync(process.execPath, [bin, ...args], {
+    cwd: project, encoding: 'utf8', env: { ...env, ...extra }, maxBuffer: 64 * 1024 * 1024, ...(input && { input }),
+  });
+  const json = (args, extra) => {
+    const run = cli(args, undefined, extra);
+    assert.equal(run.status, 0, run.stderr);
+    return JSON.parse(run.stdout);
+  };
+  return {
+    id, project, env, cli, brain,
+    short: (text) => writeFileSync(join(logs, 'transcript.jsonl'), text),
+    log: (rows) => writeFileSync(join(logs, 'transcript_full.jsonl'), rows.map((row, step_index) => JSON.stringify({
+      step_index, status: 'DONE', created_at: new Date(Date.UTC(2026, 11, 29, 0, 0, step_index)).toISOString(), ...row,
+    })).join('\n') + '\n'),
+    step: (index, text) => {
+      mkdirSync(join(brain, 'steps', String(index)), { recursive: true });
+      writeFileSync(join(brain, 'steps', String(index), 'output.txt'), text);
+    },
+    stop: (transcript = 'transcript_full.jsonl') => {
+      const run = cli(['antigravity-hook', 'stop'], JSON.stringify({ conversationId: id, cwd: project,
+        transcriptPath: join(logs, transcript), workspacePaths: [project], terminationReason: 'NO_TOOL_CALL' }));
+      assert.equal(run.status, 0, run.stderr);
+    },
+    recapture: (extra) => json(['antigravity-capture', '--session', id, '--json'], extra),
+    query: (statement) => {
+      const db = new DatabaseSync(join(env.THROUGHLINE_HOME, 'throughline.db'));
+      try { return db.prepare(statement).all(); } finally { db.close(); }
+    },
+  };
+}
+const user = (content) => ({ type: 'USER_INPUT', source: 'USER_EXPLICIT', content });
+const say = (content) => ({ type: 'PLANNER_RESPONSE', source: 'MODEL', content });
+const call = (content, ...names) => ({ type: 'PLANNER_RESPONSE', source: 'MODEL', content,
+  tool_calls: (names.length ? names : ['run_command']).map((name) => ({ name, args: {} })) });
+const result = (content) => ({ type: 'GENERIC', source: 'MODEL', content });
+const MARK = '\n\n（作業の途中で届いた入力）\n';
+const bodiesOf = (box) => box.query('SELECT id, turn_number, role, text, created_at FROM bodies ORDER BY turn_number, role DESC');
+const outputsOf = (box) => box.query("SELECT output_text AS text FROM details WHERE kind = 'tool_output' ORDER BY source_id")
+  .map((row) => row.text);
+
+test('Antigravity messages that join a working turn are stored with it, with every complete answer', (t) => {
+  const box = antigravityBox(t);
+  const rows = [
+    user('first'), call('', 'one', 'lost'), result('r1'),
+    user('second'), // no model row
+    user('third'), call('', 'two'), result('r2'), say('interim answer'),
+    { type: 'SYSTEM_MESSAGE', source: 'SYSTEM', content: 'background done' }, say('final answer'),
+    user('fourth'), call(''),
+  ];
+  box.log(rows);
+  box.stop();
+  const [ask, answer, ...rest] = bodiesOf(box);
+  assert.deepEqual(rest, [], 'the group still open at the end is not stored');
+  assert.equal(ask.text, ['first', 'second', 'third'].join(MARK));
+  assert.equal(answer.text, 'interim answer\n\nfinal answer');
+  assert.equal(ask.turn_number, 5);
+  assert.deepEqual(outputsOf(box), ['r1', 'r2'], 'a call without a result does not shift the next group');
+
+  // The open group is closed by a later message; its narration counts because it is final then.
+  box.log([...rows, user('fifth'), say('done')]);
+  box.stop();
+  assert.equal(bodiesOf(box).length, 4);
+  assert.equal(bodiesOf(box)[2].text, ['fourth', 'fifth'].join(MARK));
+  const handoff = JSON.parse(box.cli(['handoff-context', '--session', `antigravity:${box.id}`, '--json']).stdout).context;
+  assert.match(handoff, /最新ユーザー指示\*\* \[[0-9:]+\]: (fifth|（全文は下の)/);
+});
+
+test('Antigravity stored turns only grow; antigravity-capture keeps summaries and times', (t) => {
+  const box = antigravityBox(t);
+  const sessionId = `antigravity:${box.id}`;
+  assert.equal(box.cli(['antigravity-hook', 'session-start'], JSON.stringify({ conversationId: 'ec33ebf9-0cba-4100-8142-000000000000',
+    cwd: box.project, workspacePaths: [box.project] })).status, 0);
+  assert.deepEqual(box.recapture().status, 'not_recorded');
+
+  const rows = [user('ask'), say('first answer')];
+  box.log(rows);
+  box.stop();
+  const before = bodiesOf(box);
+  box.query(`INSERT INTO skeletons (session_id, origin_session_id, turn_number, role, summary, created_at)
+    VALUES ('${sessionId}', '${sessionId}', 1, 'assistant', 'kept', 1)`);
+  const updatedAt = () => box.query(`SELECT updated_at FROM sessions WHERE session_id = '${sessionId}'`)[0].updated_at;
+  const stamp = updatedAt();
+
+  box.log([...rows, call('', 'late'), result('late result'), say('second answer')]);
+  const clone = { THROUGHLINE_SESSION_KIND: 'clone', THROUGHLINE_CLONE_ID: 'c1', THROUGHLINE_PROJECT_PATH: box.project };
+  assert.deepEqual(box.recapture(clone), { schema: 'throughline.antigravity_capture.v1', session: box.id,
+    status: 'captured', inserted: 0, updated: 1 });
+  const after = bodiesOf(box);
+  assert.deepEqual(after.map((row) => [row.id, row.created_at]), before.map((row) => [row.id, row.created_at]));
+  assert.equal(after[1].text, 'first answer\n\nsecond answer');
+  assert.equal(box.query('SELECT summary FROM skeletons')[0].summary, 'kept');
+  assert.equal(updatedAt(), stamp);
+  assert.deepEqual(box.recapture().updated, 0);
+
+  // A log that no longer contains the stored text never replaces it.
+  box.log([user('ask'), say('another answer')]);
+  box.stop();
+  assert.equal(bodiesOf(box)[1].text, 'first answer\n\nsecond answer');
+
+  // Stop drops the summary of a turn whose text grew.
+  box.log([...rows, say('second answer'), say('third answer')]);
+  box.stop();
+  assert.equal(box.query('SELECT COUNT(*) AS n FROM skeletons')[0].n, 0);
+  assert.equal(box.query('SELECT COUNT(*) AS n FROM handoff_batons')[0].n, 0);
+
+  rmSync(join(box.brain, 'logs', 'transcript_full.jsonl'));
+  assert.equal(box.recapture().status, 'source_missing');
+  const bad = box.cli(['antigravity-capture', '--session', '../x', '--json']);
+  assert.deepEqual([bad.status, bad.stderr], [1, 'E_ANTIGRAVITY_CAPTURE_ARGS\n']);
+});
+
+test('Antigravity Stop naming transcript.jsonl reads the full transcript beside it', (t) => {
+  const box = antigravityBox(t);
+  box.log([user('ask'), say('the whole answer')]);
+  box.short([user('ask'), say('the who')].map((row, step_index) => JSON.stringify({
+    step_index, status: 'DONE', created_at: '2026-12-29T00:00:00.000Z', ...row })).join('\n') + '\n');
+  box.stop('transcript.jsonl');
+  assert.deepEqual(bodiesOf(box).map((row) => row.text), ['ask', 'the whole answer']);
+});
+
+test('Antigravity whole step outputs are stored, completed later, and shortened by detail', (t) => {
+  const box = antigravityBox(t);
+  const long = 'x'.repeat(60_000);
+  box.log([user('ask'),
+    call('', 'pointer', 'background', 'inline', 'broken', 'foreign'),
+    result('The output was large and was saved to: file:///nowhere'), result('Tool is running as a background task'),
+    result('whole already'), result('preview'), result('see file:///etc/passwd'), say('done')]);
+  box.step(2, long);
+  box.step(4, 'whole already\n');
+  mkdirSync(join(box.brain, 'steps', '5', 'output.txt'), { recursive: true }); // not a file: log text only
+  box.stop();
+  let outputs = outputsOf(box);
+  assert.ok(outputs.includes(`The output was large and was saved to: file:///nowhere\n\n${long}`));
+  assert.ok(outputs.includes('whole already'));
+  assert.ok(outputs.includes('see file:///etc/passwd'));
+
+  box.step(3, 'finished later');
+  box.stop();
+  assert.ok(outputsOf(box).includes('Tool is running as a background task\n\nfinished later'));
+  rmSync(join(box.brain, 'steps', '3'), { recursive: true });
+  box.stop();
+  assert.ok(outputsOf(box).includes('Tool is running as a background task\n\nfinished later'), 'a disappeared step file shortens nothing');
+
+  const at = new Date(bodiesOf(box)[0].created_at);
+  const short = box.cli(['detail', `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`]);
+  assert.equal(short.status, 0, short.stderr);
+  const command = /全部を出す: throughline (detail [^）]+)）/.exec(short.stdout);
+  assert.ok(command && !short.stdout.includes(long), short.stdout.slice(0, 300));
+  const whole = box.cli(command[1].split(' '));
+  assert.ok(whole.stdout.includes(long), `${whole.status} ${whole.stdout.length}`);
+});
+
+test('Antigravity: one unreadable step file affects only its row, and it is completed once readable', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, (t) => {
+  const box = antigravityBox(t);
+  box.log([user('ask'), call('', 'a', 'b'), result('first preview'), result('second preview'), say('done')]);
+  box.step(2, 'first whole');
+  box.step(3, 'second whole');
+  const locked = join(box.brain, 'steps', '2', 'output.txt');
+  chmodSync(locked, 0o000);
+  box.stop();
+  assert.deepEqual(outputsOf(box), ['first preview', 'second preview\n\nsecond whole']);
+  assert.match(readFileSync(join(box.env.THROUGHLINE_HOME, 'logs', 'hook-failures.log'), 'utf8'), /HOOK_ANTIGRAVITY_STEP_OUTPUT/);
+  chmodSync(locked, 0o600);
+  box.stop();
+  assert.equal(outputsOf(box)[0], 'first preview\n\nfirst whole');
+});
+
+test('detail shortens only Antigravity outputs above 50,000 characters, also from a fork environment capture', (t) => {
+  const box = antigravityBox(t);
+  box.log([user('ask'), call('', 'a'), result('y'.repeat(50_000)), say('done')]);
+  box.stop();
+  assert.equal(box.recapture({ THROUGHLINE_SESSION_KIND: 'fork' }).status, 'captured');
+  const at = new Date(bodiesOf(box)[0].created_at);
+  const time = [at.getHours(), at.getMinutes()].map((n) => String(n).padStart(2, '0')).join(':');
+  assert.ok(box.cli(['detail', time]).stdout.includes('y'.repeat(50_000)));
+  box.query("UPDATE details SET output_text = output_text || 'y' WHERE kind = 'tool_output'");
+  assert.match(box.cli(['detail', time]).stdout, /中略 1 字/);
+  box.query("UPDATE bodies SET origin_session_id = 'codex:x'");
+  box.query("UPDATE details SET origin_session_id = 'codex:x'");
+  assert.ok(box.cli(['detail', time]).stdout.includes('y'.repeat(50_001)));
+});
+
+test('detail shortens an output when --project is given without --clone', (t) => {
+  const box = antigravityBox(t);
+  box.log([user('ask'), call('', 'a'), result('y'.repeat(50_001)), say('done')]);
+  box.stop();
+  const at = new Date(bodiesOf(box)[0].created_at);
+  const time = [at.getHours(), at.getMinutes()].map((n) => String(n).padStart(2, '0')).join(':');
+  const run = box.cli(['detail', time, '--project', box.project]);
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /中略 1 字/);
 });

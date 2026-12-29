@@ -468,7 +468,8 @@ Throughline state をまだ書いていない現在セッションも表示で�
 | `throughline uninstall` | Throughline が登録した hook（Claude・Codex・Grok・Cursor・Antigravity CLI）、slash command、Codex の `$throughline` skill を削除 |
 | `throughline monitor` | マルチセッション監視を起動 |
 | `throughline monitor --diag` | TTY/columns/env 診断ダンプ (描画バグ切り分け用) |
-| `throughline detail [<日付>T]<時刻>` | あるターンの L2 本文と L3 ツール I/O を取得 (Claude が使う)。日付を省くと、今日から遡って、その時刻のターンがある最も新しい日を対象にする |
+| `throughline detail [<日付>T]<時刻>` | あるターンの L2 本文と L3 ツール I/O を取得 (Claude が使う)。日付を省くと、今日から遡って、その時刻のターンがある最も新しい日を対象にする。Antigravityの5万字を超える道具の出力は前後だけを出し、`--full` で全部を出す |
+| `throughline antigravity-capture --session <id> --json` | 記録済みのAntigravityの会話で欠けているターンと道具の行を、記録から保存する |
 | `throughline recall --l2\|--l1 --session <id> --before <ISO> ...` | 注入の案内セクションが指す古い記憶を pull (read-only、正確なコマンドは注入に焼き込み済み) |
 | `throughline doctor` | Node バージョン、hook 登録状況、DB、PATH をチェック |
 | `throughline doctor --trim --host claude` | trim boundary と手動手順を診断 |

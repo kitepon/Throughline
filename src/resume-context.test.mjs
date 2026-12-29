@@ -1343,3 +1343,17 @@ test('recent: 一覧は5件までで、それより古い会話があること�
     [['current', 1], ['big-1', 0], ['big-2', 0], ['big-3', 0], ['big-4', 0], ['big-5', 0]],
   );
 });
+
+test('現在地 anchor of a turn with mid-turn input shows the newest message; a quoted mark does not cut it', () => {
+  const mark = '（作業の途中で届いた入力）';
+  for (const [text, shown] of [
+    [`oldest request\n\n${mark}\nnewest message`, 'newest message'],
+    [`quoting ${mark} in running text`, `quoting ${mark} in running text`],
+  ]) {
+    const db = makeDb();
+    insertBody(db, { session: 'new', origin: 'old', turn: 1, role: 'user', text: `${text}${' x'.repeat(8000)}`, createdAt: 1000 });
+    const context = buildBudgetedResumeContext(db, { sessionId: 'new', isInheritance: true });
+    const line = (context.text ?? context).split('\n').find((l) => l.startsWith('**最新ユーザー指示**'));
+    assert.ok(line.includes(`]: ${shown} x`), line);
+  }
+});

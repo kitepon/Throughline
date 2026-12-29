@@ -903,7 +903,8 @@ actual reply body remain intact.
 | `throughline uninstall`                        | Remove Throughline-managed hooks (Claude, Codex, Grok, Cursor, Antigravity CLI), the slash commands, and the `$throughline` Codex skill |
 | `throughline monitor [--all] [--session <id>]` | Run the multi-session token monitor                          |
 | `throughline monitor --diag`                   | Dump TTY/columns/env diagnostics (for debugging monitor render bugs) |
-| `throughline detail [<date>T]<time>`           | Retrieve L2 body text and L3 tool I/O for a turn (see below) |
+| `throughline detail [<date>T]<time>`           | Retrieve L2 body text and L3 tool I/O for a turn (see below). An Antigravity tool output above 50,000 characters is shortened; `--full` prints it whole |
+| `throughline antigravity-capture --session <id> --json` | Store the missing turns and tool rows of a recorded Antigravity conversation from its log |
 | `throughline recall --l2\|--l1 --session <id> --before <ISO> ...` | Pull older memory referenced by the injection's guidance section (read-only; the exact command is baked into each injection) |
 | `throughline caveat-context --session <id> --project <root> --json` | Return three completed dialogue turns and available Thinking for Caveat, without tool logs; `--host claude\|codex --transcript <path>` checks freshness |
 | `throughline room-context --json`              | Record a room turn from JSON stdin and return the latest three turns through that message as `throughline.room_context.v1` |

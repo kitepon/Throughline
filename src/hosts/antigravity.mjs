@@ -1,11 +1,12 @@
-import { readFileSync, statSync } from 'node:fs';
-import { basename, dirname, isAbsolute } from 'node:path';
+import { existsSync, lstatSync, readFileSync, statSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join } from 'node:path';
+import { antigravityHome } from '../host-homes.mjs';
 import { openDb } from '../db.mjs';
 import { writeBaton } from '../baton.mjs';
 import { registerPendingHandoff } from '../pending-handoff.mjs';
 import { resolveMergeTarget } from '../session-merger.mjs';
 import { runLazyL1Step } from '../l1-step.mjs';
-import { backfillDetails } from '../detail-backfill.mjs';
+import { extractDetailBlocks, MID_TURN_INPUT_MARK } from '../transcript-reader.mjs';
 import { sameProjectPath } from '../project-path.mjs';
 import { cloneIdentityFromEnv, markCloneSession, markForkSessionFromEnv, resolveCloneIdentity } from '../session-kind.mjs';
 import { TURN_START_PROMPT } from '../turn-start.mjs';
@@ -16,36 +17,77 @@ import { ANTIGRAVITY_HOST, ANTIGRAVITY_SESSION_PREFIX, isAntigravitySessionId } 
 const CONVERSATION_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const SUCCESS_REASONS = new Set(['NO_TOOL_CALL', 'model_stop']);
 
-function completedTurn({ user, assistant, rows }) {
-  if (user?.status !== 'DONE' || assistant?.status !== 'DONE') return null;
-  if (!Number.isSafeInteger(user.step_index) || user.step_index < 0 ||
-      user.step_index >= Number.MAX_SAFE_INTEGER ||
-      typeof user.content !== 'string' || typeof assistant.content !== 'string') return null;
-  const wrapped = /^<USER_REQUEST>\r?\n([\s\S]*)\r?\n<\/USER_REQUEST>(?:\r?\n|$)/.exec(user.content);
-  const prompt = wrapped?.[1] ?? user.content;
-  const userAt = Date.parse(user.created_at);
-  const assistantAt = Date.parse(assistant.created_at);
-  if (!prompt.trim() || !assistant.content.trim() || !Number.isFinite(userAt) ||
-      !Number.isFinite(assistantAt)) return null;
-  return { number: user.step_index + 1, prompt, answer: assistant.content, userAt, assistantAt, rows };
+const isPlanner = (row) => row?.type === 'PLANNER_RESPONSE' && row.source === 'MODEL';
+const isAnswerText = (row) => row.status === 'DONE' && typeof row.content === 'string' && Boolean(row.content.trim());
+
+/**
+ * The answers of one user input: every completed text without a tool call, and the last response even with one
+ * once another input follows. In the last group of the log that last one may still be narration of running work.
+ */
+function groupAnswers({ rows }, final) {
+  const planners = rows.filter(isPlanner);
+  return planners.filter((row) => isAnswerText(row) &&
+    (!row.tool_calls?.length || (final && row === planners.at(-1))));
 }
 
-/** All completed turns of a transcript, in order. */
+function promptOf({ user }) {
+  if (typeof user.content !== 'string') return '';
+  const wrapped = /^<USER_REQUEST>\r?\n([\s\S]*)\r?\n<\/USER_REQUEST>(?:\r?\n|$)/.exec(user.content);
+  return wrapped?.[1] ?? user.content;
+}
+
+/** The turn closed by the last of these groups, or null while they stay open (no answer yet). */
+function closeTurn(groups, finalLast) {
+  const { user } = groups.at(-1);
+  if (user.status !== 'DONE' || !Number.isSafeInteger(user.step_index) || user.step_index < 0 ||
+      user.step_index >= Number.MAX_SAFE_INTEGER) return null;
+  const answers = groups.flatMap((group, i) => groupAnswers(group, finalLast || i < groups.length - 1));
+  const prompt = groups.map(promptOf).filter((text) => text.trim()).join(`\n\n${MID_TURN_INPUT_MARK}\n`);
+  const userAt = Date.parse(user.created_at);
+  const assistantAt = Date.parse(answers.at(-1)?.created_at);
+  if (!prompt || !Number.isFinite(userAt) || !Number.isFinite(assistantAt)) return null;
+  // The number and times are those of the closing input, so stored turns keep theirs.
+  return { number: user.step_index + 1, prompt, answer: answers.map((row) => row.content).join('\n\n'), userAt,
+    assistantAt, groups: groups.map((group) => group.rows) };
+}
+
+/** All closed turns of a transcript, in order. A message that joins a working turn is part of that turn. */
 export function parseAntigravityTurns(transcript) {
   const groups = [];
-  let group;
   for (const line of transcript.split('\n')) {
     if (!line.trim()) continue;
     const row = JSON.parse(line);
-    if (row?.type === 'USER_INPUT' && row.source === 'USER_EXPLICIT') {
-      group = { user: row, assistant: undefined, rows: [] };
-      groups.push(group);
-    } else if (group && row?.type === 'PLANNER_RESPONSE' && row.source === 'MODEL') {
-      group.assistant = row;
-    }
-    group?.rows.push(row);
+    if (row?.type === 'USER_INPUT' && row.source === 'USER_EXPLICIT') groups.push({ user: row, rows: [] });
+    groups.at(-1)?.rows.push(row);
   }
-  return groups.map(completedTurn).filter(Boolean);
+  const turns = [];
+  let open = [];
+  for (const [i, group] of groups.entries()) {
+    open.push(group);
+    const turn = closeTurn(open, i < groups.length - 1);
+    if (turn) {
+      turns.push(turn);
+      open = [];
+    }
+  }
+  return turns;
+}
+
+/**
+ * Antigravity keeps the whole text of a large, truncated or background output only in steps/<n>/output.txt.
+ * The path is built from the conversation folder and the step number, never from text a tool printed.
+ */
+function withStepOutput(text, row, { stepsDir, unreadable }) {
+  if (typeof text !== 'string' || !Number.isSafeInteger(row.step_index) || row.step_index < 0) return text;
+  const path = join(stepsDir, String(row.step_index), 'output.txt');
+  try {
+    if (!lstatSync(path).isFile()) return text;
+    const whole = readFileSync(path, 'utf8');
+    return text.includes(whole.trim()) ? text : `${text}\n\n${whole}`;
+  } catch (error) {
+    if (error.code !== 'ENOENT') unreadable(error); // this row keeps its log text; the others go on
+    return text;
+  }
 }
 
 const imageBlocks = (row) => (Array.isArray(row?.media) ? row.media : [])
@@ -54,7 +96,7 @@ const imageBlocks = (row) => (Array.isArray(row?.media) ? row.media : [])
 
 // One MODEL/GENERIC row follows each tool call of a PLANNER_RESPONSE, in call order (ADR 0082).
 // The rows are reshaped to the shared transcript entries so L3 uses one extractor.
-function toolEntries(rows, conversationId) {
+function toolEntries(rows, conversationId, output) {
   const pending = [];
   return rows.flatMap((row) => {
     const uuid = `agy:${conversationId}:${row?.step_index}`;
@@ -77,10 +119,143 @@ function toolEntries(rows, conversationId) {
     }
     if (row.type !== 'GENERIC' || pending.length === 0) return imageEntry;
     return [{ type: 'user', uuid, message: { content: [
-      { type: 'tool_result', tool_use_id: pending.shift(), content: row.content ?? row.error ?? '' },
+      { type: 'tool_result', tool_use_id: pending.shift(), content: withStepOutput(row.content ?? row.error ?? '', row, output) },
       ...images,
     ] } }];
   });
+}
+
+/** L3 rows of one turn. Results are paired with calls per input, so a lost result does not shift the next one. */
+function toolBlocks(turn, conversationId, output) {
+  const entries = turn.groups.flatMap((rows) => toolEntries(rows, conversationId, output));
+  return extractDetailBlocks(entries, { turnNumber: turn.number });
+}
+
+const tokensOf = (text) => Math.round((text?.length ?? 0) / 4);
+const stepsDirOf = (logs) => join(dirname(logs), 'steps');
+const brainLogs = (conversationId) => join(antigravityHome(), 'brain', conversationId, '.system_generated', 'logs');
+const logIn = (logs) => ['transcript_full.jsonl', 'transcript.jsonl'].map((name) => join(logs, name)).find(existsSync) ?? null;
+
+/**
+ * Insert missing turns and grow stored ones; the caller holds the write transaction. A stored text is replaced only
+ * by a text that contains it, so memory is never replaced by less (an overlapping capture may hold an older read).
+ */
+function storeBodies(db, { target, sessionId, turns }) {
+  const insert = db.prepare(`INSERT INTO bodies
+      (session_id, origin_session_id, turn_number, role, text, token_count, created_at, turn_start)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(session_id, origin_session_id, turn_number, role) DO NOTHING`);
+  const update = db.prepare(`UPDATE bodies SET text = ?, token_count = ?
+    WHERE session_id = ? AND origin_session_id = ? AND turn_number = ? AND role = ?`);
+  const stored = new Map(db.prepare('SELECT turn_number, role, text FROM bodies WHERE session_id = ? AND origin_session_id = ?')
+    .all(target, sessionId).map((row) => [`${row.turn_number}:${row.role}`, row.text]));
+  const inserted = new Set();
+  const updated = new Set();
+  for (const turn of turns) {
+    const rows = [['user', turn.prompt, turn.userAt, TURN_START_PROMPT], ['assistant', turn.answer, turn.assistantAt, null]]
+      .map(([role, text, at, start]) => ({ role, text, at, start, have: stored.get(`${turn.number}:${role}`) }));
+    const grows = rows.every((row) => row.have === undefined || row.text.includes(row.have));
+    const known = rows.some((row) => row.have !== undefined);
+    // Equal rows are not written: a no-op insert still costs write-lock time and advances sqlite_sequence.
+    for (const row of rows) {
+      if (row.have === undefined) {
+        insert.run(target, sessionId, turn.number, row.role, row.text, tokensOf(row.text), row.at, row.start);
+      } else if (grows && row.have !== row.text) {
+        // created_at stays: `detail <time>` finds rows by it.
+        update.run(row.text, tokensOf(row.text), target, sessionId, turn.number, row.role);
+      } else continue;
+      (known ? updated : inserted).add(turn.number);
+    }
+  }
+  return { inserted, updated };
+}
+
+/**
+ * Add the missing L3 rows of every turn and grow stored tool outputs that lack their step file's text. Files are
+ * read and compared before the write transaction; nothing is written when nothing is missing.
+ */
+function storeToolRows(db, { target, sessionId, conversationId, turns, output }) {
+  const ids = new Map(db.prepare('SELECT source_id, id FROM details WHERE session_id = ? AND origin_session_id = ?')
+    .all(target, sessionId).map((row) => [row.source_id, row.id]));
+  const storedOutput = db.prepare('SELECT output_text FROM details WHERE id = ?');
+  const writes = [];
+  for (const turn of turns) {
+    for (const block of toolBlocks(turn, conversationId, output)) {
+      const id = ids.get(block.source_id);
+      if (id !== undefined) {
+        if (block.kind !== 'tool_output') continue;
+        const have = storedOutput.get(id).output_text ?? '';
+        if (have === block.output_text || !block.output_text?.includes(have)) continue;
+      }
+      writes.push({ id, turn, block });
+    }
+  }
+  const changed = new Set();
+  if (writes.length === 0) return changed;
+  const insert = db.prepare(`INSERT OR IGNORE INTO details
+      (session_id, origin_session_id, turn_number, tool_name, input_text, output_text,
+       token_count, created_at, kind, source_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const grow = db.prepare(`UPDATE details SET output_text = ?, token_count = ?
+    WHERE id = ? AND instr(?, COALESCE(output_text, '')) > 0`);
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const { id, turn, block } of writes) {
+      const tokens = tokensOf(`${block.input_text ?? ''}${block.output_text ?? ''}`);
+      const result = id === undefined
+        ? insert.run(target, sessionId, turn.number, block.tool_name, block.input_text, block.output_text, tokens,
+          turn.assistantAt, block.kind, block.source_id)
+        : grow.run(block.output_text, tokens, id, block.output_text);
+      if (Number(result.changes) > 0) changed.add(turn.number);
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+  return changed;
+}
+
+const logUnreadableStep = (error) => logHookFailure('HOOK_ANTIGRAVITY_STEP_OUTPUT',
+  new Error(`step output unreadable: ${error.code ?? error.name}`));
+
+/**
+ * The Stop hook's store step for a conversation already in the database (`throughline antigravity-capture`): no new
+ * session, baton, L1 summary or updated_at. Identity comes from the stored row, never from this environment.
+ */
+export function recaptureAntigravity(conversationId) {
+  const logs = brainLogs(conversationId);
+  const sessionId = `${ANTIGRAVITY_SESSION_PREFIX}${conversationId}`;
+  const db = openDb();
+  try {
+    const counts = (status, inserted = 0, updated = 0) => ({ status, inserted, updated });
+    if (!db.prepare('SELECT 1 FROM sessions WHERE session_id = ?').get(sessionId)) return counts('not_recorded');
+    const path = logIn(logs);
+    if (!path) return counts('source_missing');
+    let turns;
+    try {
+      turns = parseAntigravityTurns(readFileSync(path, 'utf8'));
+    } catch {
+      throw new Error('E_ANTIGRAVITY_TRANSCRIPT');
+    }
+    let bodies;
+    let target;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      ({ target } = resolveMergeTarget(db, sessionId));
+      bodies = storeBodies(db, { target, sessionId, turns });
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+    const tools = storeToolRows(db, { target, sessionId, conversationId, turns,
+      output: { stepsDir: stepsDirOf(logs), unreadable: logUnreadableStep } });
+    const updated = new Set([...bodies.updated, ...tools].filter((number) => !bodies.inserted.has(number)));
+    return counts('captured', bodies.inserted.size, updated.size);
+  } finally {
+    db.close();
+  }
 }
 
 function projectOf({ conversationId, workspacePaths, cwd }) {
@@ -155,7 +330,10 @@ export function captureAntigravityStop(payload, { env = process.env } = {}) {
       basename(dirname(systemGenerated)) !== conversationId || !statSync(transcriptPath).isFile()) {
     throw new Error('E_ANTIGRAVITY_TRANSCRIPT');
   }
-  const turns = parseAntigravityTurns(readFileSync(transcriptPath, 'utf8'));
+  // The hook may name the shortened log; the full one beside it is the reference.
+  const full = join(logs, 'transcript_full.jsonl');
+  const source = lstatSync(full, { throwIfNoEntry: false })?.isFile() ? full : transcriptPath;
+  const turns = parseAntigravityTurns(readFileSync(source, 'utf8'));
   if (turns.length === 0) return;
   const latest = turns.at(-1);
 
@@ -178,38 +356,17 @@ export function captureAntigravityStop(payload, { env = process.env } = {}) {
     if (markForkSessionFromEnv(db, sessionId, project, env, latest.userAt) === 'main_records_exist') {
       throw new Error('E_ANTIGRAVITY_FORK');
     }
-    const insert = db.prepare(`INSERT INTO bodies
-        (session_id, origin_session_id, turn_number, role, text, token_count, created_at, turn_start)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(session_id, origin_session_id, turn_number, role) DO NOTHING`);
-    // Skip turns already stored as a pair: a no-op insert still costs write-lock time and advances sqlite_sequence.
-    const captured = new Set(db.prepare(`SELECT turn_number FROM bodies WHERE session_id = ? AND origin_session_id = ?
-      GROUP BY turn_number HAVING COUNT(*) >= 2`).all(target, sessionId).map((row) => row.turn_number));
-    const inserted = new Set();
-    for (const turn of turns) {
-      if (captured.has(turn.number)) continue;
-      const user = insert.run(target, sessionId, turn.number, 'user', turn.prompt, Math.round(turn.prompt.length / 4),
-        turn.userAt, TURN_START_PROMPT);
-      insert.run(target, sessionId, turn.number, 'assistant', turn.answer, Math.round(turn.answer.length / 4),
-        turn.assistantAt, null);
-      if (Number(user.changes) > 0) inserted.add(turn.number);
-    }
+    // An updated turn loses its L1 summary; the lazy step makes one per Stop.
+    const dropSummary = db.prepare('DELETE FROM skeletons WHERE session_id = ? AND origin_session_id = ? AND turn_number = ?');
+    for (const number of storeBodies(db, { target, sessionId, turns }).updated) dropSummary.run(target, sessionId, number);
     db.prepare('UPDATE sessions SET updated_at = MAX(updated_at, ?) WHERE session_id = ?')
       .run(latest.assistantAt, target);
     db.exec('COMMIT');
     active = false;
     // L2 is committed; a failure below is recorded and the pairs stay.
     try {
-      backfillDetails(db, {
-        targetSessionId: target,
-        originSessionId: sessionId,
-        turnTuples: turns.map((turn) => ({
-          turnNumber: turn.number,
-          entries: toolEntries(turn.rows, conversationId),
-          createdAt: turn.assistantAt,
-          refresh: turn === latest || inserted.has(turn.number),
-        })),
-      });
+      storeToolRows(db, { target, sessionId, conversationId, turns,
+        output: { stepsDir: stepsDirOf(logs), unreadable: logUnreadableStep } });
       runLazyL1Step(db, target, effectiveProject, { host: ANTIGRAVITY_HOST });
     } catch (error) {
       recordRuntimeErrorBestEffort('HOOK_ANTIGRAVITY_FAILED');

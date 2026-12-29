@@ -20,6 +20,7 @@
  * 注意:
  *   - 現在の作業ディレクトリ（cwd）のプロジェクトに属するターンのみを対象にする
  *   - session_id は merge chain 解決後の合流先（target）を使う
+ *   - Antigravity の長い道具の出力は前後だけを出す。`--full` で全部を出す
  *   - 複数セッションの ID を跨いで時刻で検索するので、project_path でフィルタ必須
  */
 
@@ -27,6 +28,10 @@ import { getDb } from './db.mjs';
 import { isAbsolute } from 'node:path';
 import { DETAIL_KIND, DETAIL_KIND_VALUES } from './constants.mjs';
 import { cloneIdentityFromEnv } from './session-kind.mjs';
+import { isAntigravitySessionId } from './hosts/identity.mjs';
+
+// Antigravity stores whole step outputs, some of tens of millions of characters (ADR 0086).
+const LONG_OUTPUT_CHARS = 50_000;
 
 function parseTimeArg(arg) {
   const m = String(arg || '')
@@ -116,7 +121,9 @@ function parseCloneArgs(args) {
  * process.argv ではなく引数配列を受け取る。
  * @param {string[]} args
  */
-export function run(args) {
+export function run(argv) {
+  const full = argv.includes('--full');
+  const args = argv.filter((item) => item !== '--full');
   let clone = null;
   let arg = args[0];
   if (args.includes('--clone')) {
@@ -206,6 +213,19 @@ export function run(args) {
     turnKeys.add(`${r.session_id}\x00${r.origin_session_id}\x00${r.turn_number}`);
   }
 
+  // `detail` finds turns by body time, so the command that prints one in full uses it too.
+  const turnTimes = new Map(bodyRows.map((r) => [`${r.origin_session_id}\x00${r.turn_number}`, r.created_at]));
+  const shorten = (d) => {
+    const text = d.output_text;
+    if (full || text.length <= LONG_OUTPUT_CHARS || !isAntigravitySessionId(d.origin_session_id)) return text;
+    const at = turnTimes.get(`${d.origin_session_id}\x00${d.turn_number}`);
+    const command = ['throughline detail', ...(clone ? [`--clone ${clone.cloneId}`] : []),
+      `${formatDate(at)}T${formatTime(at)}`, '--full',
+      ...(clone && args.includes('--project') ? [`--project ${JSON.stringify(clone.projectPath)}`] : [])].join(' ');
+    const half = LONG_OUTPUT_CHARS / 2;
+    return `${text.slice(0, half)}\n…（中略 ${text.length - LONG_OUTPUT_CHARS} 字。全部を出す: ${command}）…\n${text.slice(-half)}`;
+  };
+
   const lines = [];
   lines.push('## Throughline /sc-detail');
   lines.push(`指定時刻: ${label}${dateNote}  対象ターン数: ${turnKeys.size}`);
@@ -224,7 +244,7 @@ export function run(args) {
   const params = turnTuples.flatMap(([sid, origin, turn]) => [sid, origin, Number(turn)]);
   const detailRows = db
     .prepare(
-      `SELECT id, turn_number, kind, tool_name, input_text, output_text, created_at
+      `SELECT id, origin_session_id, turn_number, kind, tool_name, input_text, output_text, created_at
        FROM details
        WHERE (session_id, origin_session_id, turn_number) IN (VALUES ${placeholders})
        ORDER BY id ASC`,
@@ -253,7 +273,7 @@ export function run(args) {
           lines.push(`  IN:  ${d.input_text.replace(/\n/g, '\n       ')}`);
         }
         if (d.output_text) {
-          lines.push(`  OUT: ${d.output_text.replace(/\n/g, '\n       ')}`);
+          lines.push(`  OUT: ${shorten(d).replace(/\n/g, '\n       ')}`);
         }
         lines.push('');
       }
@@ -291,6 +311,6 @@ export function run(args) {
     lines.push('（該当ターンに L3 レコード無し）');
   }
 
+  // No process.exit here: it cuts a long output that is still being written to a pipe.
   process.stdout.write(lines.join('\n') + '\n');
-  process.exit(0);
 }

@@ -19,6 +19,8 @@
 
 import { randomUUID } from 'node:crypto';
 import { rmSync, writeFileSync } from 'node:fs';
+import { antigravityHome } from './host-homes.mjs';
+import { logHookFailure } from './hook-failure-log.mjs';
 import { join } from 'node:path';
 import { spawnPortableSync } from './os/portable-spawn-sync.mjs';
 import { dataRoot } from './storage-roots.mjs';
@@ -207,8 +209,37 @@ function hostInvocation(host, l2Text, { env, ratio }) {
   // antigravity / gemini-web。モデル名が effort を含む時は --effort を付けない。
   return { source: 'agy-cli', commands: [bin('THROUGHLINE_AGY_CLI_BIN', 'agy')],
     args: ['--model', model, ...(/-(low|medium|high|xhigh|max)$/.test(model) ? [] : ['--effort', effort]),
-      '--disable-slash-commands', '--output-format', 'text',
+      '--disable-slash-commands', '--output-format', 'json',
       '--settings', JSON.stringify({ trustedWorkspaces: [L1_WORKDIR] }), '-p', combined] };
+}
+
+const AGY_CONVERSATION_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+
+function parseAgyOutput(stdout) {
+  try {
+    const value = JSON.parse(stdout);
+    return typeof value?.response === 'string' || typeof value?.conversation_id === 'string' ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Every `agy -p` run leaves a saved conversation; remove the one this run just created. The brain folder goes first:
+ * the list entry is what still identifies an interrupted cleanup as ours. A failure never changes the summary.
+ */
+function removeAgyConversation(id, command, env) {
+  if (!AGY_CONVERSATION_ID.test(id ?? '')) return;
+  try {
+    rmSync(join(antigravityHome(), 'brain', id), { recursive: true, force: true }); // a symlink is unlinked, not followed
+    // flags must precede the id
+    const result = spawnPortableSync(command, ['conversations', 'clean', '--yes', id], {
+      input: '', encoding: 'utf8', timeout: 10_000, env: l1SummarizerEnv(env), cwd: L1_WORKDIR,
+    });
+    if (result.status !== 0) throw new Error(`agy conversations clean: ${result.error?.code ?? `exit_${result.status}`}`);
+  } catch (error) {
+    logHookFailure('L1_AGY_CLEANUP_FAILED', error);
+  }
 }
 
 function runHostCli(host, l2Text, options) {
@@ -218,17 +249,27 @@ function runHostCli(host, l2Text, options) {
   try {
     for (let attempt = 0; attempt <= retries; attempt++) {
       let result;
+      let used;
       for (const command of commands) {
+        used = command;
         result = spawnPortableSync(command, args, {
           input: input ?? '', encoding: 'utf8', timeout, env: l1SummarizerEnv(options.env), cwd: L1_WORKDIR,
         });
         if (result.error?.code !== 'ENOENT') break;
       }
-      const summary = result.status === 0 ? result.stdout?.trim() : '';
+      let output = result.stdout;
+      let invalid = false;
+      if (source === 'agy-cli') {
+        const parsed = parseAgyOutput(result.stdout);
+        output = parsed?.response;
+        invalid = !parsed;
+        removeAgyConversation(parsed?.conversation_id, used, options.env);
+      }
+      const summary = result.status === 0 ? output?.trim() : '';
       if (summary) return { summary, fromFallback: false, source };
       reason = result.error?.code === 'ETIMEDOUT' || result.signal ? 'timeout'
         : result.error?.code === 'ENOENT' ? 'not_found' : result.error ? 'spawn_error'
-          : result.status === 0 ? 'empty_output' : `exit_${result.status}`;
+          : result.status !== 0 ? `exit_${result.status}` : invalid ? 'invalid_output' : 'empty_output';
       if (reason === 'not_found') break;
     }
   } finally {
