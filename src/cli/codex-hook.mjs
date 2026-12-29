@@ -440,9 +440,8 @@ export async function run(argv = []) {
       const sources = result.summarized?.summarized?.map((turn) => turn.source) ?? [];
       if (sources.includes('codex-cli')) {
         const { noteL1BackendSuccess } = await import('../l1-backend-recovery.mjs');
-        if (noteL1BackendSuccess().reported) {
-          resolveRecoveredRuntimeErrorBestEffort('L1_SUMMARIZER_BACKEND_UNRECOVERED', { env: process.env });
-        }
+        noteL1BackendSuccess({ resolve: () =>
+          resolveRecoveredRuntimeErrorBestEffort('L1_SUMMARIZER_BACKEND_UNRECOVERED', { env: process.env }) });
       } else if (sources.includes('raw_l2')) {
         const { noteL1BackendFailure } = await import('../l1-backend-recovery.mjs');
         if (noteL1BackendFailure().unrecovered) {

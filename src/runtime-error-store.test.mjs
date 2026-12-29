@@ -18,6 +18,7 @@ import {
   resolveRuntimeError,
   setRuntimeErrorCollectionEnabled,
 } from './runtime-error-store.mjs';
+import { runWindowsAclBatch } from './os/windows-acl.mjs';
 import { applyWindowsPrivateAcl, installFakePwsh, verifyWindowsPrivateAcl } from './os/windows-acl-test-helper.mjs';
 
 const TEST_PLATFORM = process.platform === 'win32' ? 'win32' : 'darwin';
@@ -135,13 +136,27 @@ test('runtime error store: one Windows mutation spends ACL processes only on dis
   const options = { env: box.env, configPath: box.configPath, storePath: box.storePath };
 
   assert.equal(observeRuntimeError({ code: 'HOOK_CODEX_FAILED' }, options).status, 'recorded');
-  assert.equal(calls.length, 3, 'new directory, lock, and store each require one apply+verify process');
+  assert.equal(calls.length, 2, 'directory and new lock share one process, the new store takes another');
   assert.ok(calls.every((call) => basename(call.command) === 'pwsh.exe'));
   calls.length = 0;
 
   assert.equal(observeRuntimeError({ code: 'HOOK_CODEX_FAILED' }, options).status, 'recorded');
-  assert.equal(calls.length, 4, 'directory apply, existing lock/store verify, and replacement store apply are distinct');
+  assert.equal(calls.length, 3, 'directory and lock, store verify inside the lock, replacement store apply');
   assert.ok(calls.every((call) => call.options.timeout === 15_000));
+  calls.length = 0;
+
+  const context = { event: 'pre-compact', stage: 'handoff_request', effect: 'continue_requested',
+    source_check: { project_match: 'false', turn_match: 'true', project_basis: 'session_meta' } };
+  assert.equal(observeRuntimeError({ code: 'HOOK_CODEX_FAILED', context }, options).status, 'recorded');
+  assert.equal(calls.length, 3, 'store and both context files are applied in one process');
+  assert.equal(JSON.parse(calls[2].options.env.THROUGHLINE_ACL_OPS).length, 3);
+  calls.length = 0;
+
+  const { fingerprint } = observeRuntimeError({ code: 'HOOK_CODEX_FAILED' }, options);
+  resolveRuntimeError(fingerprint, options);
+  calls.length = 0;
+  assert.equal(resolveRuntimeError(fingerprint, options).status, 'resolved');
+  assert.equal(calls.length, 2, 'a no-op resolve writes nothing');
 });
 
 test('runtime error store: Windows lock file reaches its final path only after its ACL is applied', (t) => {
@@ -154,8 +169,10 @@ test('runtime error store: Windows lock file reaches its final path only after i
   // 同時に走る別のhookは、lockが見えた時点でそのACLを検証する。ACL processの起動を、その検証が入りうる瞬間として見る。
   installFakePwsh(t);
   t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
-    if (existsSync(lockPath) && !applied.has(statSync(lockPath, { bigint: true }).ino)) exposed.push(options.env.THROUGHLINE_ACL_PATH);
-    if (args.at(-1).includes('Set-Acl')) applied.add(statSync(options.env.THROUGHLINE_ACL_PATH, { bigint: true }).ino);
+    const ops = options.env.THROUGHLINE_ACL_OPS ? JSON.parse(options.env.THROUGHLINE_ACL_OPS)
+      : [{ action: args.at(-1).includes('Set-Acl') ? 'apply' : 'verify', path: options.env.THROUGHLINE_ACL_PATH }];
+    if (existsSync(lockPath) && !applied.has(statSync(lockPath, { bigint: true }).ino)) exposed.push(ops);
+    for (const op of ops) if (op.action === 'apply') applied.add(statSync(op.path, { bigint: true }).ino);
     return { status: 0, signal: null, error: undefined };
   });
   const options = { env: box.env, configPath: box.configPath, storePath: box.storePath };
@@ -181,13 +198,68 @@ test('runtime error store: Windows temporary ACL failure leaves the previous ato
 
   observeRuntimeError({ code: 'HOOK_CODEX_FAILED', now: '2026-07-13T00:00:00.000Z' }, options);
   const before = readFileSync(box.storePath, 'utf8');
-  failAt = calls + 4;
+  failAt = calls + 3;
   assert.throws(
     () => observeRuntimeError({ code: 'HOOK_CODEX_FAILED', now: '2026-07-13T00:01:00.000Z' }, options),
     /Windows owner-only ACL verification failed/,
   );
   assert.equal(readFileSync(box.storePath, 'utf8'), before);
   assert.deepEqual(readdirSync(dirname(box.storePath)).filter((name) => name.endsWith('.tmp')), []);
+});
+
+test('runtime error store: a failed batch over the context files keeps every previous file', (t) => {
+  const box = sandbox();
+  box.env.OS = 'Windows_NT';
+  enableCollection(box);
+  let fail = false;
+  installFakePwsh(t);
+  t.mock.method(childProcess, 'spawnSync', (command, args, options) => ({
+    status: fail && JSON.parse(options.env.THROUGHLINE_ACL_OPS ?? '[]').filter((op) => op.path.includes('.runtime-errors.')).length > 1 ? 40 : 0,
+  }));
+  const options = { env: box.env, configPath: box.configPath, storePath: box.storePath };
+  const context = { event: 'pre-compact', stage: 'handoff_request', effect: 'continue_requested' };
+  observeRuntimeError({ code: 'HOOK_CODEX_FAILED', context }, options);
+  const directory = dirname(box.storePath);
+  const snapshot = () => readdirSync(directory).filter((name) => !name.endsWith('.sqlite'))
+    .filter((name) => statSync(join(directory, name)).isFile()).map((name) => [name, readFileSync(join(directory, name), 'utf8')]);
+  const before = snapshot();
+  fail = true;
+  assert.throws(() => observeRuntimeError({ code: 'HOOK_CODEX_FAILED', context }, options),
+    /Windows owner-only ACL verification failed/);
+  assert.deepEqual(snapshot(), before);
+});
+
+test('Windows ACL batch: rejects invalid operations before starting PowerShell and passes paths only as data', (t) => {
+  const calls = [];
+  installFakePwsh(t);
+  t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
+    calls.push({ args, options });
+    return { status: 0 };
+  });
+  for (const ops of [[], null, [{ action: 'remove', path: 'a', directory: false }],
+    [{ action: 'apply', path: '', directory: false }], [{ action: 'apply', path: 'a' }]]) {
+    assert.throws(() => runWindowsAclBatch(ops), TypeError);
+  }
+  assert.equal(calls.length, 0);
+  const path = "C:\\a b\\'q\"$env:X";
+  runWindowsAclBatch([{ action: 'verify', path, directory: false }]);
+  const script = calls[0].args.at(-1);
+  assert.ok(!script.includes(path));
+  assert.match(script, /\$ErrorActionPreference = 'Stop'/);
+  assert.match(script, /@\(ConvertFrom-Json -InputObject \$env:THROUGHLINE_ACL_OPS\)/);
+  assert.equal(script.match(/-Acl [^\n;]*-ErrorAction Stop/g).length, 3);
+  assert.equal(JSON.parse(calls[0].options.env.THROUGHLINE_ACL_OPS)[0].path, path);
+});
+
+test('Windows ACL batch: applies and verifies real files, and fails on one that is not private', { skip: process.platform !== 'win32' }, () => {
+  const directory = testTempDir("throughline-acl-batch-a b'$-");
+  const [first, second] = ['one', 'two'].map((name) => join(directory, name));
+  writeFileSync(first, '');
+  writeFileSync(second, '');
+  assert.throws(() => runWindowsAclBatch([{ action: 'verify', path: first, directory: false }]));
+  runWindowsAclBatch([{ action: 'apply', path: first, directory: false }]);
+  runWindowsAclBatch([{ action: 'apply', path: second, directory: false }, { action: 'verify', path: first, directory: false }]);
+  assert.ok(verifyWindowsPrivateAcl(second));
 });
 
 test('runtime error store: factory reporting fields cannot enable product collection', () => {

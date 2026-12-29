@@ -35,6 +35,15 @@ export function verifyWindowsAcl(path, directory) {
   runWindowsAclScript(path, directory, WINDOWS_ACL_VERIFY_SCRIPT);
 }
 
+/** 複数の適用・検証を1回の PowerShell で順に行う。1件でも失敗すれば、そこで止めて例外にする (ADR 0087)。 */
+export function runWindowsAclBatch(ops) {
+  if (!Array.isArray(ops) || ops.length === 0 || !ops.every((op) => ['apply', 'verify'].includes(op?.action) &&
+      typeof op.path === 'string' && op.path !== '' && typeof op.directory === 'boolean')) {
+    throw new TypeError('invalid Windows ACL operations');
+  }
+  spawnWindowsAcl(WINDOWS_ACL_BATCH_SCRIPT, { THROUGHLINE_ACL_OPS: JSON.stringify(ops) });
+}
+
 /**
  * owner-only ACL の付いた空 file を、最終 path へ排他的に作る。作れたら true、既に在れば false。
  *
@@ -61,10 +70,14 @@ export function createWindowsPrivateFile(path) {
 }
 
 function runWindowsAclScript(path, directory, script) {
+  spawnWindowsAcl(script, { THROUGHLINE_ACL_PATH: path, THROUGHLINE_ACL_DIRECTORY: directory ? '1' : '0' });
+}
+
+function spawnWindowsAcl(script, variables) {
   const pwsh = resolveProgram('pwsh.exe');
   if (pwsh === null) throw new Error('Windows owner-only ACL verification failed');
   const result = childProcess.spawnSync(pwsh, ['-NoProfile', '-NonInteractive', '-Command', script], {
-    env: { ...process.env, THROUGHLINE_ACL_PATH: path, THROUGHLINE_ACL_DIRECTORY: directory ? '1' : '0' },
+    env: { ...process.env, ...variables },
     stdio: 'ignore', timeout: WINDOWS_ACL_TIMEOUT_MS, windowsHide: true,
   });
   if (result.status !== 0) throw new Error('Windows owner-only ACL verification failed');
@@ -72,7 +85,7 @@ function runWindowsAclScript(path, directory, script) {
 
 const WINDOWS_ACL_VERIFY_SCRIPT = String.raw`
 $p=$env:THROUGHLINE_ACL_PATH; $isDir=$env:THROUGHLINE_ACL_DIRECTORY -eq '1'; $sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$acl=Get-Acl -LiteralPath $p
+$acl=Get-Acl -LiteralPath $p -ErrorAction Stop
 $owner=$acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
 if($owner -ne $sid){exit 41}; $rules=@($acl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])); if($rules.Count -ne 1){exit 42}
 $r=$rules[0]; if($r.IdentityReference.Value -ne $sid -or $r.AccessControlType -ne 'Allow' -or $r.IsInherited -or ($r.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::FullControl) -ne [System.Security.AccessControl.FileSystemRights]::FullControl){exit 43}
@@ -83,5 +96,22 @@ $p=$env:THROUGHLINE_ACL_PATH; $sid=[System.Security.Principal.WindowsIdentity]::
 $isDir=$env:THROUGHLINE_ACL_DIRECTORY -eq '1'; $acl=if($isDir){New-Object System.Security.AccessControl.DirectorySecurity}else{New-Object System.Security.AccessControl.FileSecurity}; $acl.SetAccessRuleProtection($true,$false)
 $flags=if($isDir){[System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'}else{[System.Security.AccessControl.InheritanceFlags]::None}
 $rule=New-Object System.Security.AccessControl.FileSystemAccessRule($sid,'FullControl',$flags,[System.Security.AccessControl.PropagationFlags]::None,[System.Security.AccessControl.AccessControlType]::Allow)
-$acl.SetOwner($sid); $acl.AddAccessRule($rule); Set-Acl -LiteralPath $p -AclObject $acl
+$acl.SetOwner($sid); $acl.AddAccessRule($rule); Set-Acl -LiteralPath $p -AclObject $acl -ErrorAction Stop
 ` + WINDOWS_ACL_VERIFY_SCRIPT;
+
+// 前の操作の $acl や、止まらないエラーを持ち越さないように、失敗は全部 exit にする。
+const WINDOWS_ACL_BATCH_SCRIPT = String.raw`
+$ErrorActionPreference = 'Stop'
+try {
+$ops = @(ConvertFrom-Json -InputObject $env:THROUGHLINE_ACL_OPS)
+if($ops.Count -lt 1){exit 40}
+foreach($op in $ops){
+$env:THROUGHLINE_ACL_PATH=$op.path; $env:THROUGHLINE_ACL_DIRECTORY=if($op.directory){'1'}else{'0'}
+if($op.action -eq 'apply'){
+` + WINDOWS_ACL_APPLY_SCRIPT + String.raw`
+}elseif($op.action -eq 'verify'){
+` + WINDOWS_ACL_VERIFY_SCRIPT + String.raw`
+}else{exit 40}
+}
+} catch { exit 40 }
+`;
