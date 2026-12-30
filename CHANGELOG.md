@@ -10,6 +10,8 @@ shipped to npm but were not individually tagged on GitHub.
 
 ## [Unreleased]
 
+## [0.29.3] - 2026-12-31
+
 ### Fixed
 
 - `observer-read` / `observer-check`: a Codex rollout or day directory removed while it is being read is skipped instead of failing the read with `E_OBSERVER_READ_INTERNAL`. When that code is still returned, the cause is kept in the local `hook-failures.log`.
@@ -3199,7 +3201,8 @@ two attempts, instrument first instead of patching again.
 
 ---
 
-[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.29.2...HEAD
+[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.29.3...HEAD
+[0.29.3]: https://github.com/kitepon/Throughline/compare/v0.29.2...v0.29.3
 [0.29.2]: https://github.com/kitepon/Throughline/compare/v0.29.1...v0.29.2
 [0.29.1]: https://github.com/kitepon/Throughline/compare/v0.29.0...v0.29.1
 [0.29.0]: https://github.com/kitepon/Throughline/compare/v0.28.1...v0.29.0
