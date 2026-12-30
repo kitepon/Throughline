@@ -269,13 +269,13 @@ test('backfillBodies: 圧縮の要約行を数えていた頃に保存したタ�
     ],
     (path) => {
       const db = makeDb();
-      // 旧版は要約行を user 発言として、圧縮後の断片 (index 3) と組で保存していた
+      // 旧版は要約行を user 発言として、圧縮後の断片 (index 3) と組で保存していた。created_at は transcript の時刻。
       const insert = db.prepare(
         `INSERT INTO bodies (session_id, origin_session_id, turn_number, role, text, token_count, created_at)
-         VALUES ('S', 'S', 3, ?, ?, 1, 1)`,
+         VALUES ('S', 'S', 3, ?, ?, 1, ?)`,
       );
-      insert.run('user', 'This session is being continued');
-      insert.run('assistant', 'after compaction');
+      insert.run('user', 'This session is being continued', Date.parse('2026-10-04T00:00:02Z'));
+      insert.run('assistant', 'after compaction', Date.parse('2026-10-04T00:00:03Z'));
       const result = backfillBodies(db, { targetSessionId: 'S', originSessionId: 'S', transcriptPath: path, now: 1 });
       assert.equal(result.skippedExisting, 1, '同じ断片を持つ群は入れ直さない');
       assert.equal(result.insertedTurns, 1);

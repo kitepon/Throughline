@@ -10,6 +10,10 @@ shipped to npm but were not individually tagged on GitHub.
 
 ## [Unreleased]
 
+### Fixed
+
+- Claude: after a power loss dropped already stored rows from a transcript, the next turn could be silently skipped. Stored turns are now recognized by the time of the request, not by their position (ADR 0089).
+
 ## [0.29.1] - 2026-12-30
 
 ### Fixed

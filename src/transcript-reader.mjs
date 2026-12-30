@@ -414,8 +414,8 @@ export function readLatestUserGroup(transcriptPath) {
  *
  * @param {string} transcriptPath
  * @returns {{
- *   latest: {userTurnNumber: number, assistantTurnNumber: number|null, assistantContent: string|null, fragmentTurnNumbers: number[]},
- *   previous: {userTurnNumber: number, assistantTurnNumber: number|null, assistantContent: string|null, fragmentTurnNumbers: number[]}|null,
+ *   latest: {userTurnNumber: number, assistantTurnNumber: number|null, assistantContent: string|null, fragmentTurnNumbers: number[], userTimestamp: number|null, fragmentTimestamps: Array<number|null>},
+ *   previous: (latest と同じ形)|null,
  * }|null}
  */
 export function readLatestLogicalTurnCompletions(transcriptPath) {
@@ -432,10 +432,12 @@ export function readLatestLogicalTurnCompletions(transcriptPath) {
   const describe = (start, end) => {
     let representative = null;
     const fragmentTurnNumbers = [];
+    const fragmentTimestamps = [];
     for (let index = start + 1; index < end; index++) {
       const turn = turns[index];
       if (turn.role !== 'assistant') continue;
       fragmentTurnNumbers.push(turn.turn_number);
+      fragmentTimestamps.push(turn.timestamp);
       if (!isJunkAssistantText(turn.content)) representative = turn;
     }
     return {
@@ -443,6 +445,8 @@ export function readLatestLogicalTurnCompletions(transcriptPath) {
       assistantTurnNumber: representative?.turn_number ?? null,
       assistantContent: representative?.content ?? null,
       fragmentTurnNumbers,
+      userTimestamp: turns[start].timestamp,
+      fragmentTimestamps,
     };
   };
   let previous = null;

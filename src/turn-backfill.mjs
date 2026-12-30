@@ -7,7 +7,7 @@
  * turn-processor（毎 Stop）と session-start（マージ直後の前任回収）が共用する。
  *
  * 設計は docs/12 Workstream B-1（refuter 修正 1/3/4/5 適用済み）:
- *   - 群レベル dedup: 群の**どの断片 index も** bodies に無い群だけ挿入する。
+ *   - 群レベル dedup: 依頼の時刻で保存済みと分かる群は挿入しない（readStoredTurns、ADR 0089）。
  *     部分捕捉済み群への再挿入は「同一 user 発話の重複ペア」を量産する
  *     （実測: 全 DB で 110 群が該当）ため、代表断片の差し替え回収はしない。
  *   - 代表断片 = 群内最後の非 junk 断片（getLogicalTurnGroups 側で選択済み）。
@@ -146,6 +146,57 @@ function backfillRewritableTranscript(db, { targetSessionId, originSessionId, gr
 }
 
 /**
+ * 追記だけの transcript で、保存済みのターンを依頼の時刻で見分ける (ADR 0089)。
+ *
+ * turn_number は transcript 内の位置なので、保存済みの行がファイルから失われる（電源断で NUL になる等）と
+ * 位置が戻り、次の新しいターンが保存済みの番号に重なる。位置では見分けない。
+ *
+ *   - find: (a) 依頼の時刻を持つ user 行と、同じ番号の assistant 行の組。無ければ (b) 断片と同じ時刻の
+ *     assistant 行（最後の断片を優先）。依頼の時刻が無いターンは、今までどおり位置で見る。
+ *   - requestOnly: 依頼の時刻の user 行だけがある番号（作業途中の取り込みだけが使う）。
+ *   - free: 新しいターンの番号。使用中なら 1,000,000 ずつ足す。
+ *
+ * 書き込みの判断に使う時は BEGIN IMMEDIATE の中で読む。外で決めると、他の process が番号を取った時に
+ * INSERT OR IGNORE がターンを黙って捨てる。
+ */
+export function readStoredTurns(db, originSessionId) {
+  const numbers = new Set();
+  const answered = new Set();
+  const requestAt = new Map();
+  const answerAt = new Map();
+  const add = (turnNumber, role, createdAt) => {
+    numbers.add(turnNumber);
+    if (role === 'user') requestAt.set(createdAt, [...(requestAt.get(createdAt) ?? []), turnNumber]);
+    if (role === 'assistant') {
+      answered.add(turnNumber);
+      answerAt.set(createdAt, turnNumber);
+    }
+  };
+  // origin_session_id で直接絞ると表を全部読むので、索引を通る id の副問い合わせにする。
+  for (const row of db
+    .prepare('SELECT turn_number, role, created_at FROM bodies WHERE id IN (SELECT id FROM bodies WHERE origin_session_id = ?)')
+    .all(originSessionId)) {
+    add(row.turn_number, row.role, row.created_at);
+  }
+
+  return {
+    add,
+    find(userAt, fragments) {
+      if (userAt == null) return fragments.findLast((f) => numbers.has(f.index))?.index ?? null;
+      const paired = requestAt.get(userAt)?.find((n) => answered.has(n));
+      if (paired !== undefined) return paired;
+      const byAnswer = fragments.findLast((f) => answerAt.has(f.timestamp));
+      return byAnswer ? answerAt.get(byAnswer.timestamp) : null;
+    },
+    requestOnly: (userAt) => requestAt.get(userAt)?.[0] ?? null,
+    free(turnNumber) {
+      while (numbers.has(turnNumber)) turnNumber += TRANSCRIPT_GENERATION_SPAN;
+      return turnNumber;
+    },
+  };
+}
+
+/**
  * transcript の未捕捉完了ターンを bodies へ回収する。
  *
  * @param {import('node:sqlite').DatabaseSync} db
@@ -165,13 +216,6 @@ export function backfillBodies(db, { targetSessionId, originSessionId, transcrip
     return backfillRewritableTranscript(db, { targetSessionId, originSessionId, groups, now });
   }
 
-  const existing = new Set(
-    db
-      .prepare('SELECT DISTINCT turn_number FROM bodies WHERE origin_session_id = ?')
-      .all(originSessionId)
-      .map((r) => r.turn_number),
-  );
-
   const insertBody = db.prepare(
     `INSERT OR IGNORE INTO bodies
        (session_id, origin_session_id, turn_number, role, text, token_count, created_at, turn_start)
@@ -180,23 +224,39 @@ export function backfillBodies(db, { targetSessionId, originSessionId, transcrip
 
   let insertedTurns = 0;
   let skippedExisting = 0;
-  const turnNumbers = [];
+  let turnNumbers = [];
   const insertedTurnNumbers = [];
+  const result = () => ({
+    groups: groups.length,
+    insertedTurns,
+    skippedExisting,
+    lastTurnNumber: turnNumbers.at(-1),
+    turnNumbers,
+    insertedTurnNumbers,
+    turnRefs: turnRefsOf(groups, turnNumbers),
+  });
 
-  db.exec('BEGIN');
+  // 受領は行が実際にある番号で出す (ADR 0065)。全部保存済みなら、書き込みロックを取らない。
+  const before = readStoredTurns(db, originSessionId);
+  turnNumbers = groups.map((g) => before.find(g.user.timestamp, g.fragments));
+  if (turnNumbers.every((n) => n !== null)) {
+    skippedExisting = groups.length;
+    return result();
+  }
+  turnNumbers = [];
+
+  db.exec('BEGIN IMMEDIATE');
   try {
+    const stored = readStoredTurns(db, originSessionId);
     for (const g of groups) {
-      // 群のいずれかの断片 index が既に bodies にある = 部分捕捉済み群。
-      // 代表差し替えは重複ペアを生むので回収しない (refuter 修正1)。
-      // 受領は行が実際にある番号で出す。保存の後に群へ断片が増えると代表の番号は bodies に無く、
-      // その番号で受領を出すと、この会話の Stop が毎回失敗する (ADR 0065)。
-      const stored = g.fragments.findLast((f) => existing.has(f.index));
-      if (stored) {
+      // 保存済み（途中まで取り込んだ群を含む）なら、代表断片の差し替えはしない (refuter 修正1)。
+      const existing = stored.find(g.user.timestamp, g.fragments);
+      if (existing !== null) {
         skippedExisting++;
-        turnNumbers.push(stored.index);
+        turnNumbers.push(existing);
         continue;
       }
-      const turnNumber = g.representative.index;
+      const turnNumber = stored.free(g.representative.index);
       const assistantAt = g.representative.timestamp ?? now;
       const userAt = g.user.timestamp ?? assistantAt;
 
@@ -220,6 +280,8 @@ export function backfillBodies(db, { targetSessionId, originSessionId, transcrip
         assistantAt,
         null,
       );
+      stored.add(turnNumber, 'user', userAt);
+      stored.add(turnNumber, 'assistant', assistantAt);
       insertedTurns++;
       turnNumbers.push(turnNumber);
       insertedTurnNumbers.push(turnNumber);
@@ -230,15 +292,7 @@ export function backfillBodies(db, { targetSessionId, originSessionId, transcrip
     throw err;
   }
 
-  return {
-    groups: groups.length,
-    insertedTurns,
-    skippedExisting,
-    lastTurnNumber: turnNumbers.at(-1),
-    turnNumbers,
-    insertedTurnNumbers,
-    turnRefs: turnRefsOf(groups, turnNumbers),
-  };
+  return result();
 }
 
 /** 群ごとの「transcript 上の user 行」「bodies の turn_number」「完了時刻」。L3 の回収が使う。 */
@@ -256,8 +310,8 @@ function turnRefsOf(groups, turnNumbers) {
  *
  *   - 完了したターンは最後の本文（代表断片）だけを残すが、止めたターンには結論の発言が無い。
  *     ここまでの発言を全部つないで assistant の本文にする。本文が1つも無ければ user の行だけを入れる。
- *   - turn_number は最後の本文断片の index（無ければ user 行の index）。backfillBodies は断片の index が
- *     bodies にある群を回収しないので、後継が前任を合流させる時に、代表断片の行が重ねて入らない。
+ *   - turn_number は最後の本文断片の index（無ければ user 行の index。使用中なら空き番号）。backfillBodies は
+ *     依頼の時刻が同じ組を保存済みとするので、後継が前任を合流させる時に、代表断片の行が重ねて入らない。
  *   - details は最後の user 本文の行から transcript の末尾まで。止めた道具の呼び出しも入る。
  *     source_id の UNIQUE で、同じターンをもう一度取り込んでも増えない。
  *
@@ -274,18 +328,10 @@ export function captureInFlightTurn(db, { targetSessionId, originSessionId, tran
   if (!latest) return null;
   const fragments = latest.fragments.filter((f) => !isJunkAssistantText(f.content));
   const candidates = [latest.user.turn_number, ...latest.fragments.map((f) => f.index)];
-  const captured = db
-    .prepare(
-      `SELECT turn_number FROM bodies
-       WHERE origin_session_id = ? AND turn_number IN (${candidates.map(() => '?').join(',')})
-       ORDER BY turn_number DESC LIMIT 1`,
-    )
-    .get(originSessionId, ...candidates);
-  const turnNumber = captured?.turn_number ?? fragments.at(-1)?.index ?? latest.user.turn_number;
   const userAt = latest.user.timestamp ?? now;
   const assistantAt = fragments.length > 0 ? (fragments.at(-1).timestamp ?? now) : null;
   const assistantText = fragments.map((f) => f.content.trim()).join('\n\n');
-  const detailBlocks = extractDetailBlocks(sliceInFlightTurnEntries(readRawEntries(transcriptPath)), { turnNumber });
+  const entries = sliceInFlightTurnEntries(readRawEntries(transcriptPath));
 
   const insertBody = db.prepare(
     `INSERT OR IGNORE INTO bodies
@@ -298,9 +344,18 @@ export function captureInFlightTurn(db, { targetSessionId, originSessionId, tran
         token_count, created_at, kind, source_id)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
-  db.exec('BEGIN');
+  let captured;
+  let turnNumber;
+  let detailBlocks;
+  db.exec('BEGIN IMMEDIATE');
   try {
-    if (!captured) {
+    const stored = readStoredTurns(db, originSessionId);
+    captured = latest.user.timestamp == null
+      ? stored.find(null, candidates.sort((a, b) => a - b).map((index) => ({ index })))
+      : stored.find(latest.user.timestamp, latest.fragments) ?? stored.requestOnly(latest.user.timestamp);
+    turnNumber = captured ?? stored.free(fragments.at(-1)?.index ?? latest.user.turn_number);
+    detailBlocks = extractDetailBlocks(entries, { turnNumber });
+    if (captured === null) {
       insertBody.run(targetSessionId, originSessionId, turnNumber, 'user', latest.user.content,
         Math.round(latest.user.content.length / 4), userAt, latest.user.start);
       if (assistantText) {
@@ -317,5 +372,5 @@ export function captureInFlightTurn(db, { targetSessionId, originSessionId, tran
     db.exec('ROLLBACK');
     throw err;
   }
-  return { turnNumber, userAt, assistantAt, insertedBodies: !captured, details: detailBlocks.length };
+  return { turnNumber, userAt, assistantAt, insertedBodies: captured === null, details: detailBlocks.length };
 }

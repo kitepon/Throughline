@@ -94,6 +94,7 @@ export function run(argv = [], {
       projectRoot: args.projectRoot,
       expectedOriginSessionId: derived?.expectedOriginSessionId ?? args.expectedOriginSessionId,
       expectedTurnNumber: derived?.expectedTurnNumber ?? args.expectedTurnNumber,
+      expectedUserAt: derived?.expectedUserAt,
       expectedUserSha256: derived?.expectedUserSha256 ?? args.expectedUserSha256,
       expectedAssistantSha256: derived?.expectedAssistantSha256 ?? args.expectedAssistantSha256,
       recentTurns: args.recentTurns,

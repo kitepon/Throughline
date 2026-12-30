@@ -178,7 +178,7 @@ test('Claude Stop flush barrierは、Stop直後に待っていた入力が2通�
         lastAssistantMessage: 'second answer',
         timeoutMs: 100,
         intervalMs: 10,
-        isTurnCaptured: (fragmentTurnNumbers) => { captured.push(fragmentTurnNumbers); return false; },
+        isTurnCaptured: ({ fragmentTurnNumbers }) => { captured.push(fragmentTurnNumbers); return false; },
         ...clock,
       });
       assert.deepEqual(result, { status: 'ready', userTurnNumber: 2, assistantTurnNumber: 3 }, `queued=${queued}`);
@@ -241,7 +241,7 @@ test('Claude Stop flush barrierは、Stop直後に次のuser行が届いても�
       lastAssistantMessage: 'second answer',
       timeoutMs: 100,
       intervalMs: 10,
-      isTurnCaptured: (fragmentTurnNumbers) => { captured.push(fragmentTurnNumbers); return false; },
+      isTurnCaptured: ({ fragmentTurnNumbers }) => { captured.push(fragmentTurnNumbers); return false; },
       ...clock,
     });
     assert.deepEqual(result, { status: 'ready', userTurnNumber: 2, assistantTurnNumber: 3 });
