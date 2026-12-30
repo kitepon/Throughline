@@ -125,9 +125,9 @@ flowchart TD
 
 | source / 関数 | 返却と所有 | 保持 |
 | --- | --- | --- |
-| [auditor](../../src/auditor-context.mjs):deriveAuditorFreshnessExpectation/readAuditorContext/boundCompletedPairs/isSameProjectOrDescendant | host transcript又は明示pairとDBの両方を照合、boundedな完了文脈を返す。Codexはrollback後ordinalではなくorigin+両hashで照合可 | expectation不足/本文違いはstale。schema/session/projectの状態と例外を分け、finally close。通常auditorとobserver projectionでは返却/切詰め順が違う |
+| [auditor](../../src/auditor-context.mjs):deriveAuditorFreshnessExpectation/readAuditorContext/boundCompletedPairs/isSameProjectOrDescendant | host transcript又は明示pairとDBの両方を照合、boundedな完了文脈を返す。Codexはrollback後ordinalではなくorigin+両hashで照合可。Claudeは最新pairのuser行の時刻をtranscriptの依頼の時刻と比べ、時刻が無い時だけ位置（ADR 0089） | expectation不足/本文違いはstale。schema/session/projectの状態と例外を分け、finally close。通常auditorとobserver projectionでは返却/切詰め順が違う |
 | [cli/auditor](../../src/cli/auditor-context.mjs):parseArgs/run/hasFreshnessSource | host+transcriptと明示pairは排他的入力、JSON-only | 曖昧な入力を補完しない。query/parseのraw例外を固定errorへ変換。 |
-| [caveat](../../src/caveat-context.mjs):readCaveatContext / [cli/caveat](../../src/cli/caveat-context.mjs):parseArgs/run | 完了3pairが揃った時だけ本文と取得可能なThinking、各上限付き。任意host期待値不一致はpending。tool本文を含めない | 3pair未満はincomplete、別projectを漏らさない。read-only/1秒busy/finally close。Thinking無しを存在すると補完しない |
+| [caveat](../../src/caveat-context.mjs):readCaveatContext / [cli/caveat](../../src/cli/caveat-context.mjs):parseArgs/run | 完了3pairが揃った時だけ本文と取得可能なThinking、各上限付き。任意host期待値不一致はpending（Claudeは依頼の時刻で比べる、ADR 0089）。tool本文を含めない | 3pair未満はincomplete、別projectを漏らさない。read-only/1秒busy/finally close。Thinking無しを存在すると補完しない |
 | [room](../../src/room-context.mjs):recordRoomTurn / [cli/room](../../src/cli/room-context.mjs):run | project/room/message keyでDB保存、同じmessageの再送は不変。指定messageまで3発言を返す | read-only projectionと異なるwriter。既定dbのgetDb接続作用は入力検証より先に起きる。内容相違はconflict/rollback。COMMIT後の出力失敗は保存取消ではない |
 
 [auditor](../../src/auditor-context.mjs):defaultAuditorContextDbPath と[recall](../../src/cli/recall.mjs):defaultRecallDbPath は、それぞれ`~/.throughline/throughline.db`を返す既定path関数であり、呼ぶだけでDBを作成/移行しない。接続/close/例外は各read-onlyラッパが持つ。path決定は同期で取消/cleanupを持たない。`codex-resume`等のgetDbを使うCLIと統合しない。

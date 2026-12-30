@@ -28,7 +28,7 @@ import {
   readTranscript,
   readLatestLogicalTurnCompletions,
 } from './transcript-reader.mjs';
-import { backfillBodies, logBackfill } from './turn-backfill.mjs';
+import { backfillBodies, logBackfill, readStoredTurns } from './turn-backfill.mjs';
 import { backfillDetails, buildTurnTuples } from './detail-backfill.mjs';
 import { exitInsideL1Summarizer, inL1Summarizer } from './l1-recursion-guard.mjs';
 import { resolveMergeTarget } from './session-merger.mjs';
@@ -118,7 +118,7 @@ export async function waitForClaudeStopTranscriptFlush({
     if (matchesMarker(latest)) return ready(latest);
     if (matchesMarker(previous) &&
       latest?.fragmentTurnNumbers?.length === 0 &&
-      !isTurnCaptured(previous.fragmentTurnNumbers)) {
+      !isTurnCaptured(previous)) {
       return ready(previous);
     }
     const remaining = deadline - now();
@@ -134,15 +134,14 @@ export async function waitForClaudeStopTranscriptFlush({
 }
 
 /**
- * originのtranscript上のturn（assistant断片のindex群）が、既にbodiesへ捕捉されているかを返す。
- * backfillBodies の「部分捕捉済み群」と同じ判定。
+ * originのtranscript上のturnが、既にbodiesへ捕捉されているかを返す。backfillBodies と同じ判定 (ADR 0089)。
  * @param {import('node:sqlite').DatabaseSync} db
  * @param {string} origin
- * @param {number[]} fragmentTurnNumbers
+ * @param {{userTimestamp: number|null, fragmentTurnNumbers: number[], fragmentTimestamps: Array<number|null>}} completion
  */
-export function isLogicalTurnCaptured(db, origin, fragmentTurnNumbers) {
-  const find = db.prepare('SELECT 1 FROM bodies WHERE origin_session_id = ? AND turn_number = ? LIMIT 1');
-  return fragmentTurnNumbers.some((turnNumber) => find.get(origin, turnNumber) !== undefined);
+export function isLogicalTurnCaptured(db, origin, { userTimestamp, fragmentTurnNumbers, fragmentTimestamps }) {
+  const fragments = fragmentTurnNumbers.map((index, i) => ({ index, timestamp: fragmentTimestamps[i] }));
+  return readStoredTurns(db, origin).find(userTimestamp, fragments) !== null;
 }
 
 /**
@@ -248,7 +247,7 @@ async function processStop() {
     const flush = await waitForClaudeStopTranscriptFlush({
       transcriptPath: transcript_path,
       lastAssistantMessage: last_assistant_message,
-      isTurnCaptured: (fragmentTurnNumbers) => isLogicalTurnCaptured(db, origin, fragmentTurnNumbers),
+      isTurnCaptured: (completion) => isLogicalTurnCaptured(db, origin, completion),
     });
     if (flush.status === 'transcript_absent' || flush.status === 'transcript_head_lost') {
       // 保存する元が無い。失敗には数えず、どの会話のStopを見送ったかを端末内に残す（ADR 0029・0038）。

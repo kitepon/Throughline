@@ -30,9 +30,13 @@ export function deriveAuditorFreshnessExpectation({ host, transcriptPath, sessio
   if (host === CLAUDE_HOST) {
     const latest = getLogicalTurnGroups(transcriptPath).at(-1);
     if (!latest) return null;
+    // 保存済みの番号は transcript の位置と違うことがあるので、依頼の時刻で比べる (ADR 0089)。
+    const userAt = latest.user.timestamp;
     return {
       expectedOriginSessionId: sessionId,
-      expectedTurnNumber: latest.representative.index,
+      ...(userAt == null
+        ? { expectedTurnNumber: latest.representative.index }
+        : { expectedTurnNumber: null, expectedUserAt: userAt }),
       expectedUserSha256: hashAuditorBody(latest.user.content),
       expectedAssistantSha256: hashAuditorBody(latest.representative.content),
     };
@@ -64,6 +68,7 @@ export function readAuditorContext({
   projectRoot,
   expectedOriginSessionId,
   expectedTurnNumber,
+  expectedUserAt,
   expectedUserSha256,
   expectedAssistantSha256,
   recentTurns = DEFAULT_AUDITOR_RECENT_TURNS,
@@ -119,7 +124,8 @@ export function readAuditorContext({
     }
 
     const latest = completed.at(-1);
-    const stableTurnIdentityAvailable = Number.isInteger(expectedTurnNumber) && expectedTurnNumber >= 0;
+    const byUserAt = Number.isFinite(expectedUserAt);
+    const stableTurnIdentityAvailable = byUserAt || (Number.isInteger(expectedTurnNumber) && expectedTurnNumber >= 0);
     const codexPairIdentity = isCodexSessionId(sessionId) && expectedOriginSessionId === sessionId;
     const expectationComplete =
       typeof expectedOriginSessionId === 'string' && expectedOriginSessionId.length > 0 &&
@@ -139,7 +145,8 @@ export function readAuditorContext({
           hashAuditorBody(pair.assistant) === expectedAssistantHash);
     const matched = matchedIndex >= 0 ? completed[matchedIndex] : latest;
     const identityMatched = matchedIndex >= 0 && matched.originSessionId === expectedOriginSessionId &&
-      (!stableTurnIdentityAvailable || matched.turnNumber === expectedTurnNumber);
+      (!stableTurnIdentityAvailable ||
+        (byUserAt ? matched.userCreatedAt === expectedUserAt : matched.turnNumber === expectedTurnNumber));
     const userMatched = matchedIndex >= 0 && hashAuditorBody(matched.user) === expectedUserHash;
     const assistantMatched = matchedIndex >= 0 && hashAuditorBody(matched.assistant) === expectedAssistantHash;
     if (!identityMatched || !userMatched || !assistantMatched) {
@@ -242,11 +249,15 @@ export function buildCompletedPairs(rows) {
       originSessionId: row.origin_session_id,
       turnNumber: row.turn_number,
       user: null,
+      userCreatedAt: null,
       assistant: null,
       createdAt: Number(row.created_at) || 0,
       lastId: Number(row.id) || 0,
     };
-    if (row.role === 'user' && pair.user === null) pair.user = normalizeAuditorBody(row.text);
+    if (row.role === 'user' && pair.user === null) {
+      pair.user = normalizeAuditorBody(row.text);
+      pair.userCreatedAt = row.created_at;
+    }
     if (row.role === 'assistant' && pair.assistant === null) pair.assistant = normalizeAuditorBody(row.text);
     pair.createdAt = Math.max(pair.createdAt, Number(row.created_at) || 0);
     pair.lastId = Math.max(pair.lastId, Number(row.id) || 0);

@@ -10,6 +10,12 @@ shipped to npm but were not individually tagged on GitHub.
 
 ## [Unreleased]
 
+## [0.29.2] - 2026-12-30
+
+### Fixed
+
+- Claude: after a power loss dropped already stored rows from a transcript, the next turn could be silently skipped. Stored turns are now recognized by the time of the request, not by their position (ADR 0089).
+
 ## [0.29.1] - 2026-12-30
 
 ### Fixed
@@ -3189,7 +3195,8 @@ two attempts, instrument first instead of patching again.
 
 ---
 
-[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.29.1...HEAD
+[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.29.2...HEAD
+[0.29.2]: https://github.com/kitepon/Throughline/compare/v0.29.1...v0.29.2
 [0.29.1]: https://github.com/kitepon/Throughline/compare/v0.29.0...v0.29.1
 [0.29.0]: https://github.com/kitepon/Throughline/compare/v0.28.1...v0.29.0
 [0.28.1]: https://github.com/kitepon/Throughline/compare/v0.28.0...v0.28.1

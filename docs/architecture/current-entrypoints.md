@@ -133,8 +133,8 @@ flowchart TD
 | file/関数 | 所有/入力/副作用と返却 | 保持する条件 |
 | --- | --- | --- |
 | [turn-processor](../../src/turn-processor.mjs):run/processStop/waitForClaudeStopTranscriptFlush | marker付きStopで2秒/25ms待ち。前回groupは未捕捉の場合だけ。先頭欠落/未存在skipを分類、他の期限失敗はthrow | 本文保存→receipt→L3→L1の順 |
-| 同:isLogicalTurnCaptured/countDistinctBodyTurns/pickOldestUnsummarizedTurn | origin+turnの保存/要約判定。L2窓20、mergeを跨ぐoriginを保持 | 同じ本文/同turn番号の別originを同一扱いしない |
-| [turn-backfill](../../src/turn-backfill.mjs):backfillBodies/captureInFlightTurn | 完了pairは最後の断片番号で保存。Grok書換は内容比較と世代番号。in-flightは途中本文/L3を別transactionで保存 | 捕捉済み断片は冪等。in-flight保存を完了receiptへ補完しない |
+| 同:isLogicalTurnCaptured/countDistinctBodyTurns/pickOldestUnsummarizedTurn | 保存判定はreadStoredTurns（依頼の時刻、ADR 0089）、要約判定はorigin+turn。L2窓20、mergeを跨ぐoriginを保持 | 同じ本文/同turn番号の別originを同一扱いしない |
+| [turn-backfill](../../src/turn-backfill.mjs):backfillBodies/captureInFlightTurn | 保存済みは依頼の時刻（無ければ回答の時刻、時刻の無いターンだけ位置）で見る。新しいpairは最後の断片番号、使用中なら1,000,000ずつ足す。判定と番号決定はBEGIN IMMEDIATE内（ADR 0089）。Grok書換は内容比較と世代番号。in-flightは途中本文/L3を別transactionで保存 | 捕捉済み断片は冪等。in-flight保存を完了receiptへ補完しない |
 | [transcript-reader](../../src/transcript-reader.mjs):readTranscript/getLogicalTurnGroups/readLatestLogicalTurnCompletions | hostメタと注入を除外し、queued/forwarded入力を結合、最後の非junk assistantを代表にする | 完了群・最新/前回群・L3抽出は別返却 |
 | [jsonl-lines](../../src/jsonl-lines.mjs):forEachJsonlLine | Claude transcriptの読み手（transcript-reader、hosts/claudeのrelocated、transcript-usage、doctor、prompt-submitの診断、spike writer）が使う行読み。256 KiBずつ読み、ファイル全体を1つの文字列にしない | V8の文字列上限を超える1行は飛ばし、I/Oエラーは呼び出し元へ伝える。readTranscript/readRawEntriesはapi-request-blobを捨て、usageの1Mヒントはblob行も見る。readRawEntriesはuuidを持つ行だけ画像本体・hostContent・backgroundTaskId以外のtoolUseResultを落とす（uuidの無い行は内容がsource_idになる） |
 | 同:readRawEntries/sliceLogicalTurnEntrySpans/sliceInFlightTurnEntries/extractDetailBlocks | tool/thinking/image/attachment（GrokのtoolとreasoningはADR 0084の形）のkind/source_idを作る。idが無い記録は内容から冪等キーを作る。sidechainは除く | source_idとoriginを保持。thinkingはL3であり通常pushへ混ぜない |

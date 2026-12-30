@@ -52,6 +52,7 @@ export function readCaveatContext({
       const latest = pairs.at(-1);
       if (!expected || latest.originSessionId !== expected.expectedOriginSessionId ||
         (expected.expectedTurnNumber !== null && latest.turnNumber !== expected.expectedTurnNumber) ||
+        (expected.expectedUserAt !== undefined && latest.userCreatedAt !== expected.expectedUserAt) ||
         hashAuditorBody(latest.user) !== expected.expectedUserSha256 ||
         hashAuditorBody(latest.assistant) !== expected.expectedAssistantSha256) {
         return empty('projection_pending', pairs.length);
