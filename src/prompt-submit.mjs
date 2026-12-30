@@ -169,6 +169,7 @@ export async function run() {
   const payload = parseHookPayload(raw, { env: process.env });
   const { session_id, cwd, prompt } = payload;
   const hostAdapter = hostAdapterForSessionId(session_id);
+  if (hostAdapter.claimHookEvent?.(payload) === false) return; // ADR 0088
   const envClone = cloneIdentityFromEnv(process.env); // 不正な clone の印は、何かを書く前に失敗させる
 
   // 引き継ぎ済みの Claude の会話へ届いた入力は、モデルを動かさずに止めて、後継の場所を返す (ADR 0062)。

@@ -220,7 +220,6 @@ export function createGrokHooksFile(options = {}) {
             type: 'command',
             command: buildGrokHookCommand('process-turn', options),
             timeout: 300,
-            async: true,
           }],
         },
       ],

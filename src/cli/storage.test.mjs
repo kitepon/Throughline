@@ -52,6 +52,8 @@ test('export copies a default layout into a THROUGHLINE_HOME layout that locate 
   mkdirSync(join(data, 'logs'), { recursive: true });
   mkdirSync(join(data, 'haiku-workdir'));
   writeFileSync(join(data, 'haiku-workdir', 'x'), 'derived');
+  mkdirSync(join(data, 'grok-events'));
+  writeFileSync(join(data, 'grok-events', 'a'.repeat(64)), '');
   writeFileSync(join(data, 'logs', 'backfill.log'), 'line\n');
   if (posix) { chmodSync(join(data, 'logs', 'backfill.log'), 0o644); chmodSync(join(data, 'logs'), 0o755); }
   writeFileSync(join(data, 'logs', '.log-retention.sqlite'), '');
@@ -83,7 +85,7 @@ test('export copies a default layout into a THROUGHLINE_HOME layout that locate 
     assert.equal(statSync(join(to, 'logs', 'backfill.log')).mode & 0o777, 0o600);
     assert.equal(statSync(join(to, 'logs')).mode & 0o777, 0o700);
   }
-  for (const absent of ['haiku-workdir', 'throughline.db-wal', '.state.123.tmp', 'logs/.log-retention.sqlite',
+  for (const absent of ['haiku-workdir', 'grok-events', 'throughline.db-wal', '.state.123.tmp', 'logs/.log-retention.sqlite',
     'app-state/completed-turn-receipts/a.json.lock.sqlite']) {
     assert.equal(existsSync(join(to, absent)), false, absent);
   }

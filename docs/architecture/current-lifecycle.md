@@ -34,7 +34,7 @@ flowchart TD
 | [cli/install](../../src/cli/install.mjs):run/resolveSettingsPath/readSettings/writeSettings/installSlashCommands/uninstallSlashCommands/installCodexSkills/uninstallCodexSkills | project指定はClaudeだけ、globalは5hostと製品skill。Claude/Codexの置き場は[host-homes](../../src/host-homes.mjs)（`CLAUDE_CONFIG_DIR`/`CODEX_HOME`、未設定は`~/.claude`/`~/.codex`）の1か所で決め、install・uninstall・doctor・harness-entries・transcript探索が共有する。既存settingsの製品hookをcommand一致でその場で現行定義へ置換し（無ければ追加）、旧Claude command（inject-context、capture-tool、node src/*）を除去し他toolのhookは保持する。配布内の固定2command/1skillを配置する | 複数fileの途中失敗は先行作用を戻さない。skillは既destを削除後copy。公開cancelは無く、強制終了時に残る状態を成功へ補完しない |
 | 同:createCodexHooks/installCodexHooks/ensureCodexHooksFeature/uninstallCodexHooks | 自製hookだけを置換/除去し他hookを保持、hooks featureを有効化し旧codex_hooks行を除く。Stop300秒、prompt/tool30秒、PreCompact30秒。Codex hookは会話の記録とmonitor stateの更新だけを行い、自動refreshは行わない | config/settingsは直接書込。uninstallはfeature全体を無効化しない |
 | 同:installClaudeAutoHandoffHooks/removeClaudeAutoHandoffHooks/claudeAutoHandoffHooksRegistered/installCodexAutoHandoffHook | auto enable/disableから使うexport。Claudeは使用端末だけhook、既形は並び維持。Codexはauto PreCompact登録とfeatureを設定 | [自動継続](current-continuation.md)へ接続。一般installと自動有効化は別作用 |
-| 同:createGrokHooksFile/installGrokHooks/uninstallGrokHooks/createCursorHookEntries/installCursorHooks/uninstallCursorHooks | Grokは製品専用fileを生成/削除。Cursorは共存fileから製品entryだけ置換/除去 | 保持契約はhostごとに異なる。Claude uninstallは製品commandを含むgroup単位、Codex/Cursorはentry単位で除去する |
+| 同:createGrokHooksFile/installGrokHooks/uninstallGrokHooks/createCursorHookEntries/installCursorHooks/uninstallCursorHooks | Grokは製品専用fileを生成/削除（`async`は書かない。Grokが受け付けない）。Cursorは共存fileから製品entryだけ置換/除去 | 保持契約はhostごとに異なる。Claude uninstallは製品commandを含むgroup単位、Codex/Cursorはentry単位で除去する |
 | 同:createAntigravityHooks/updateAntigravityHooks と [hosts/antigravity](../../src/hosts/antigravity.mjs):runAntigravityHook | globalだけ。`~/.gemini/config/hooks.json`の`throughline` group（SessionStart `antigravity-hook session-start`、timeout30秒とStop `antigravity-hook stop`、timeout300秒）を追加/除去し、他のgroupを保持する。`updateAntigravitySkill`は`~/.gemini/config/skills/tl/SKILL.md`を置く/消し、symlinkや印の無いfileは残して警告する（`install --own-files`でも置く）。`bin/throughline.mjs`の`antigravity-hook`が実行入口。記録とhandoffは[Antigravity capture](antigravity-capture.md) | hooks.jsonが対象外の形ならthrow。temp→renameで置換しfinallyでtempを削除。hook実行の失敗は`HOOK_ANTIGRAVITY_FAILED`としてhook-failures.logとruntime error storeへ残し、引数誤りも含めexit 1（exit 2はhostを止める）。`harness-entries --json --antigravity`が同じbuilderのdescriptorを返す |
 | [vscode-task](../../src/vscode-task.mjs):ensureMonitorTaskFile/detectJsoncFeatures/findMonitorTaskIndex/isMonitorTaskBroken/buildMonitorTask/atomicWrite | VSCode検知・opt-out・cwd/bin確認後、taskを新規/merge又は壊れた絶対pathだけrepair。user label/presentationを保持、JSONCには案内だけ | temp→renameでtask 1fileを置換。write/rename失敗時もfinallyでtempを削除。案内markerとtaskは一括確定ではない |
 
@@ -149,6 +149,17 @@ flowchart TD
 | 解決待ち | 失敗 | 失敗中（いまから24時間、reported=true） |
 | 壊れたfile | 失敗 | 失敗中（reported=false） |
 | どの状態も | 書き換えの失敗・process終了 | 直前のfileが残り、次の成功でやり直す |
+
+`dataRoot()/grok-events/<sha256>`（Grok の出来事の印。[ADR 0088](../adr/0088-grok-event-claim.md)、`storage export` は写さない）:
+
+| 状態 | 出来事 | 次の状態 |
+| --- | --- | --- |
+| 無し | Grok の出来事を取る（`wx`で作成） | 取得済み |
+| 取得済み | 同じ出来事の2つ目 | 取得済み（2つ目は何も書かず終了） |
+| 取得済み（24時間超） | 後の `session_start` を取った process の掃除 | 無し |
+| 取得済み | 取った process の失敗・終了、再起動 | 取得済み（もう一方は引き継がない） |
+
+印を待つ処理は無いので、解放は要らず、何も止まらない。
 
 ## Runtime error: 観測・受領・解決・保持
 
