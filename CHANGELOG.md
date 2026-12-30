@@ -10,6 +10,8 @@ shipped to npm but were not individually tagged on GitHub.
 
 ## [Unreleased]
 
+## [0.29.1] - 2026-12-30
+
 ### Fixed
 
 - Grok: with Claude hooks also loaded by Grok (the default), every hook ran twice and one `/tl` opened two windows. Each Grok event is now handled once, and our Grok Stop hook no longer sets `async`, which Grok reported as a load error (ADR 0088). Run `throughline install` to rewrite `~/.grok/hooks/throughline.json`.
