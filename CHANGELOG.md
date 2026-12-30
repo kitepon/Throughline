@@ -3189,7 +3189,8 @@ two attempts, instrument first instead of patching again.
 
 ---
 
-[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.29.0...HEAD
+[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.29.1...HEAD
+[0.29.1]: https://github.com/kitepon/Throughline/compare/v0.29.0...v0.29.1
 [0.29.0]: https://github.com/kitepon/Throughline/compare/v0.28.1...v0.29.0
 [0.28.1]: https://github.com/kitepon/Throughline/compare/v0.28.0...v0.28.1
 [0.28.0]: https://github.com/kitepon/Throughline/compare/v0.27.3...v0.28.0
