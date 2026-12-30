@@ -227,7 +227,7 @@ test('Grok hook commands are absolute node + throughline.mjs on every platform',
   assert.equal(file.hooks.SessionStart[0].hooks[0].command, '/usr/bin/node /pkg/bin/throughline.mjs session-start');
   assert.equal(file.hooks.UserPromptSubmit[0].hooks[0].command, '/usr/bin/node /pkg/bin/throughline.mjs prompt-submit');
   assert.equal(file.hooks.Stop[0].hooks[0].command, '/usr/bin/node /pkg/bin/throughline.mjs process-turn');
-  assert.equal(file.hooks.Stop[0].hooks[0].async, true);
+  assert.equal(file.hooks.Stop[0].hooks[0].async, undefined); // Grok rejects async
 });
 
 test('Cursor install upserts product hooks and keeps factory commands', async () => {

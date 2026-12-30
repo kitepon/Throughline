@@ -210,6 +210,7 @@ async function processStop() {
   const payload = parseHookPayload(raw || '{}', { env: process.env });
   const { session_id, transcript_path, cwd, last_assistant_message } = payload;
   if (!session_id) throw new Error('Missing session_id in Stop payload');
+  if (hostAdapterForSessionId(session_id).claimHookEvent?.(payload) === false) return; // ADR 0088
   failureContext = { session_id, transcript_path };
 
   cloneIdentityFromEnv(process.env); // 不正な clone の印は、何かを書く前に失敗させる

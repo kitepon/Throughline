@@ -14,6 +14,8 @@
  *   - `/tl` 成功後だけ grok-continue で後継の対話 grok を立てる
  *   - Stop hook の transcript flush barrier は Claude transcript 専用のため使わない
  */
+import { createHash } from 'node:crypto';
+import { readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -21,6 +23,8 @@ import { GROK_HOST, GROK_SESSION_PREFIX, grokBareSessionId, isGrokSessionId } fr
 import { injectGrokHandoffContext } from '../grok-history-inject.mjs';
 import { readTranscript } from '../transcript-reader.mjs';
 import { run as runGrokContinue } from '../cli/grok-continue.mjs';
+import { ensurePrivateDir } from '../private-fs.mjs';
+import { dataRoot } from '../storage-roots.mjs';
 
 export { GROK_SESSION_PREFIX, grokBareSessionId };
 
@@ -63,6 +67,42 @@ export function normalizeGrokHookPayload(payload, { home = homedir(), force = fa
   };
 }
 
+const CLAIM_NAME = /^[0-9a-f]{64}$/;
+const CLAIM_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+function removeOldClaims(dir) {
+  try {
+    for (const name of readdirSync(dir)) {
+      if (!CLAIM_NAME.test(name)) continue;
+      const path = join(dir, name);
+      if (Date.now() - statSync(path).mtimeMs > CLAIM_MAX_AGE_MS) rmSync(path, { force: true });
+    }
+  } catch {
+    // Cleanup must never stop the running hook; the next session start tries again.
+  }
+}
+
+/**
+ * Grok can run two of our entries for one event: its own hook file and Claude's settings (ADR 0088).
+ * The first process to create the claim file handles the event.
+ * @returns {boolean} false only when another process already took this event
+ */
+export function claimGrokHookEvent(payload, { env = process.env } = {}) {
+  const { sessionId, hookEventName, promptId, timestamp } = payload;
+  if (!env.GROK_HOOK_EVENT || !sessionId || !timestamp) return true;
+  const dir = join(dataRoot({ env }), 'grok-events');
+  const key = JSON.stringify([sessionId, hookEventName, promptId ?? null, timestamp]);
+  try {
+    ensurePrivateDir(dir);
+    writeFileSync(join(dir, createHash('sha256').update(key).digest('hex')), '', { flag: 'wx', mode: 0o600 });
+  } catch (error) {
+    // Only an existing claim file skips. A folder that cannot be made (mkdir also says EEXIST) must not lose the event.
+    return !(error.code === 'EEXIST' && error.syscall === 'open');
+  }
+  if (hookEventName === 'session_start') removeOldClaims(dir);
+  return true;
+}
+
 function lastUserPromptText(transcriptPath) {
   const turns = readTranscript(transcriptPath);
   for (let i = turns.length - 1; i >= 0; i--) {
@@ -74,6 +114,7 @@ function lastUserPromptText(transcriptPath) {
 export const grokHostAdapter = Object.freeze({
   host: GROK_HOST,
   matchesSessionId: isGrokSessionId,
+  claimHookEvent: claimGrokHookEvent,
   // transcript path も cwd から導くため、hook の cwd がそのまま起動 project である。
   completionProjectPath: ({ cwd }) => cwd,
   // Claude Stop transcript flush barrier は Claude transcript の完了行を待つ機構。

@@ -39,6 +39,20 @@ monitor taskのprovisioningはgetDb後・sessions登録前に行い、失敗はs
 | Cursor | `cursor:` | 共通Stop | SessionStart foregroundでadditional_context JSON |
 | Antigravity CLI | `antigravity:` | `antigravity-hook stop`（[Antigravity capture](antigravity-capture.md)） | `antigravity-hook session-start`のbaton注入と読取専用の `handoff-context` |
 
+## Grok の出来事の取り合い
+
+Grok は自分の hook file と Claude の設定の両方を読むので、1つの出来事で製品の hook が2つ動く。
+`session-start`・`prompt-submit`・`process-turn` は `parseHookPayload` の直後、DB などへ書く前に
+[hosts/grok](../../src/hosts/grok.mjs):claimGrokHookEvent（adapter の `claimHookEvent`）を呼ぶ（[ADR 0088](../adr/0088-grok-event-claim.md)）。
+
+| 出来事 | 印 | 結果 |
+| --- | --- | --- |
+| Grok（`GROK_HOOK_EVENT` あり） | 無し | 作って処理する |
+| Grok | ある（`EEXIST`） | 終了0、出力も書込も無し |
+| Grok | 他の理由で作れない | 処理する |
+| session id か timestamp の無い Grok | 作らない | 処理する |
+| Claude Code / Cursor / Codex / Antigravity | 作らない | 変わらない |
+
 ## 公開入口の対応
 
 | 実file/関数 | 責務・状態・作用 |

@@ -117,6 +117,7 @@ export async function run() {
   const { session_id, cwd, source, transcript_path } = payload;
 
   if (!session_id) throw new Error('Missing session_id in SessionStart payload');
+  if (hostAdapterForSessionId(session_id).claimHookEvent?.(payload) === false) return; // ADR 0088
 
   cloneIdentityFromEnv(process.env); // 不正な clone の印は、何かを書く前に失敗させる
   const projectPath = cwd ?? process.cwd();

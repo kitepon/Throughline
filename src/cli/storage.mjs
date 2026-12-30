@@ -16,7 +16,7 @@ export const STORAGE_EXPORT_SCHEMA = 'throughline.storage_export.v1';
 const SQLITE_HEADER = 'SQLite format 3\0';
 // Recreated on demand by Throughline, so a copy is never needed.
 const LOCK_NAMES = new Set(['.log-retention.sqlite', '.lifecycle.sqlite']);
-const DERIVED_DIRS = new Set(['haiku-workdir', 'terminal-runtimes']);
+const DERIVED_DIRS = new Set(['haiku-workdir', 'terminal-runtimes', 'grok-events']);
 // On Windows defaults app state and app config share one directory; these names belong to app config.
 const CONFIG_NAMES = new Set(['runtime-errors.config.json', 'runtime-errors.report.config.json']);
 
