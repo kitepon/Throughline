@@ -1,3 +1,4 @@
+import { logHookFailure } from '../hook-failure-log.mjs';
 import { readObserverTurnPage, OBSERVER_READ_SCHEMA, OBSERVER_READ_SCHEMA_V2, OBSERVER_READ_WIRES } from '../observer-turn-feed.mjs';
 
 const ERRORS = Object.freeze({
@@ -59,6 +60,8 @@ export function run(argv = [], { read = readObserverTurnPage, stdout = process.s
     return 0;
   } catch (error) {
     const mapped = mapError(error);
+    // The public answer carries no detail, so the cause stays in the local log. The sink keeps stderr to that one JSON line.
+    if (mapped === ERRORS.internal) logHookFailure(mapped.code, error, { stderr: { write() {} } });
     writeJson(stderr, args.wire === 'v2' ? { ...mapped, schema: OBSERVER_READ_SCHEMA_V2 } : mapped);
     return 1;
   }

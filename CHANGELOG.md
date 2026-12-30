@@ -10,6 +10,10 @@ shipped to npm but were not individually tagged on GitHub.
 
 ## [Unreleased]
 
+### Fixed
+
+- `observer-read` / `observer-check`: a Codex rollout or day directory removed while it is being read is skipped instead of failing the read with `E_OBSERVER_READ_INTERNAL`. When that code is still returned, the cause is kept in the local `hook-failures.log`.
+
 ## [0.29.2] - 2026-12-30
 
 ### Fixed

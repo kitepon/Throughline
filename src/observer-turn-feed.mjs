@@ -3,7 +3,7 @@ import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, re
 import { createRequire } from 'node:module';
 import { dirname, isAbsolute, join } from 'node:path';
 import { appStateRoot } from './storage-roots.mjs';
-import { listCodexThreadCandidates, normalizeCodexProjectPath, isCodexProjectOrDescendant, rolloutStatOf } from './codex-thread-index.mjs';
+import { listCodexThreadCandidates, normalizeCodexProjectPath, isCodexProjectOrDescendant, rolloutStatOf, unlessRemoved } from './codex-thread-index.mjs';
 import { isCloneWorkspaceDescendant } from './session-kind.mjs';
 import { CodexTailFallback, parseCodexRolloutFile } from './codex-rollout-memory.mjs';
 import { fdAnchors } from './codex-capture-cursor.mjs';
@@ -213,7 +213,8 @@ function codexCandidates(projectPath, codexHome, env) {
   const stored = readRolloutChainCache(chainPath);
   const used = new Map();
   let fresh = false;
-  const chains = items.map((item) => {
+  // A rollout removed since it was listed has no turns.
+  const chains = items.map((item) => unlessRemoved(() => {
     const before = pathRolloutStat(item.rolloutPath);
     const found = stored.get(item.rolloutPath);
     const hit = found?.id === item.id ? found : null;
@@ -239,7 +240,7 @@ function codexCandidates(projectPath, codexHome, env) {
     } finally {
       closeSync(fd);
     }
-  });
+  }) ?? []);
   const live = new Set(items.map((item) => item.rolloutPath));
   const pruned = [...stored.keys()].some((path) => !live.has(path));
   if (fresh || pruned) {
@@ -410,9 +411,10 @@ export function createObserverCheckCatalog({ codexHome, receiptOptions, cachePat
             fresh ||= changed;
             used.set(item.rolloutPath, entry);
             parsed.set(item.rolloutPath, entry.summary);
-          } catch (error) { parsed.set(item.rolloutPath, error); }
+          } catch (error) { parsed.set(item.rolloutPath, error.code === 'ENOENT' ? null : error); }
         }
         const current = parsed.get(item.rolloutPath);
+        if (current === null) continue; // removed since discovery
         if (current instanceof Error) throw current;
         if (!current.empty) candidates.push(current);
       }
