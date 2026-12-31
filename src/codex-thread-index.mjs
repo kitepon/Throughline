@@ -5,6 +5,19 @@ import { basename, join, resolve, sep } from 'node:path';
 const ROLLOUT_RE =
   /^rollout-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2})-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/;
 
+/**
+ * Runs a read of a listed rollout or directory. Returns undefined when it was removed since it was listed
+ * (Codex deletes old records while we read); every other error is thrown.
+ */
+export function unlessRemoved(read) {
+  try {
+    return read();
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+    return undefined;
+  }
+}
+
 export function defaultCodexHome() {
   return resolveCodexHome();
 }
@@ -34,6 +47,7 @@ export function listCodexThreadCandidates({
   const candidates = rollouts
     .map((rollout) => {
       const meta = cachedSessionMeta(rollout, sessionMetaCache);
+      if (meta === undefined) return null; // removed since it was listed
       const indexed = index.get(rollout.threadId) ?? {};
       const cwd = meta?.cwd ?? null;
       if (cwd && !projectOf.has(cwd)) projectOf.set(cwd, isSameProjectOrDescendant(normalizePath(cwd), normalizedProject));
@@ -53,7 +67,7 @@ export function listCodexThreadCandidates({
         ...(includeRolloutStat ? { rolloutStat: rollout.rolloutStat } : {}),
       };
     })
-    .filter((candidate) => allProjects || candidate.matchesProject)
+    .filter((candidate) => candidate && (allProjects || candidate.matchesProject))
     .sort(compareCandidates);
 
   if (sessionMetaCache) pruneSessionMetaCache(sessionMetaCache, rollouts);
@@ -102,7 +116,7 @@ export function findCodexThreadCandidate({
 
   const hinted = trustedRolloutHint(rolloutPathHint, threadId, hintCodexHome);
   const hintedMeta = hinted ? readSessionMeta(hinted.path) : null;
-  if (hinted && !(typeof hintedMeta?.id === 'string' && hintedMeta.id !== threadId)) {
+  if (hinted && hintedMeta !== undefined && !(typeof hintedMeta?.id === 'string' && hintedMeta.id !== threadId)) {
     const meta = hintedMeta;
     const cwd = meta?.cwd ?? null;
     const matchesProject = cwd ? isSameProjectOrDescendant(normalizePath(cwd), normalizePath(projectPath)) : false;
@@ -133,6 +147,7 @@ export function findCodexThreadCandidate({
     .filter((rollout) => rollout.threadId === threadId)
     .map((rollout) => {
       const meta = readSessionMeta(rollout.path);
+      if (meta === undefined) return null;
       const indexed = index.get(rollout.threadId) ?? {};
       const cwd = meta?.cwd ?? null;
       const matchesProject = cwd ? isSameProjectOrDescendant(normalizePath(cwd), normalizedProject) : false;
@@ -151,7 +166,7 @@ export function findCodexThreadCandidate({
         mtimeMs: rollout.mtimeMs,
       };
     })
-    .filter((candidate) => !requireProjectMatch || candidate.matchesProject)
+    .filter((candidate) => candidate && (!requireProjectMatch || candidate.matchesProject))
     .sort(compareCandidates);
 
   return matches[0] ?? null;
@@ -162,7 +177,7 @@ export function readSessionIndex(codexHome = defaultCodexHome(), onlyThreadId = 
   const index = new Map();
   if (!existsSync(path)) return index;
 
-  for (const line of readFileSync(path, 'utf8').split('\n')) {
+  for (const line of (unlessRemoved(() => readFileSync(path, 'utf8')) ?? '').split('\n')) {
     if (!line.trim()) continue;
     if (onlyThreadId && !line.includes(onlyThreadId)) continue; // other threads' rows are not parsed
     try {
@@ -189,7 +204,7 @@ function findRolloutFiles(root) {
   const stack = [root];
   while (stack.length > 0) {
     const dir = stack.pop();
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    for (const entry of unlessRemoved(() => readdirSync(dir, { withFileTypes: true })) ?? []) {
       const path = join(dir, entry.name);
       if (entry.isDirectory()) {
         stack.push(path);
@@ -198,7 +213,8 @@ function findRolloutFiles(root) {
       if (!entry.isFile()) continue;
       const match = ROLLOUT_RE.exec(entry.name);
       if (!match) continue;
-      const stat = statSync(path, { bigint: true });
+      const stat = unlessRemoved(() => statSync(path, { bigint: true }));
+      if (!stat) continue;
       out.push({
         path,
         threadId: match[2],
@@ -234,8 +250,9 @@ function pruneSessionMetaCache(cache, rollouts) {
 }
 
 function readSessionMeta(path) {
-  const firstLine = readFirstLine(path);
-  if (!firstLine?.trim()) return null;
+  const firstLine = unlessRemoved(() => readFirstLine(path));
+  if (firstLine === undefined) return undefined; // the file is gone, unlike null: a file without session_meta
+  if (!firstLine.trim()) return null;
   try {
     const row = JSON.parse(firstLine);
     if (row?.type !== 'session_meta' || !row.payload) return null;
