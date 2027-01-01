@@ -47,6 +47,8 @@ flowchart TD
   Store -->|excluded| Main[main selectors, merge, pending handoff, plain detail]
   Store --> Ctx[auditor and caveat context: matchesSessionProject]
   Store --> Detail[detail --clone id]
+  Remote[remote-ingest --clone] -->|own store per Bot| RemoteStore[(remote store: clone row, bodies, details)]
+  RemoteStore --> RemoteDetail[detail --clone id --bot bot]
   Rollout[Codex rollout under work/.clones/id] -->|isCloneWorkspaceDescendant| Skip[excluded from observer check, read, wait]
 ```
 
@@ -62,8 +64,11 @@ Readers: `auditor-context` and `caveat-context` accept the seat's project or tha
 clone's own workspace. `throughline detail` excludes clones;
 `throughline detail --clone <id> [time] [--project <path>]` reads one clone
 (`--project` defaults to `THROUGHLINE_PROJECT_PATH` inside a clone, else the cwd;
-bad arguments exit 1, no match exits 0). `handoff-context --session` and `recall`
-label the clone.
+bad arguments exit 1, no match exits 0). The project is compared as a path, so the
+separators and, on Windows, the case may differ from the launcher's value.
+A terminal member's clone is also stored on the server by
+[`remote-ingest --clone`](remote-ingest.md#seat-clones) and read there with `--bot <botId>`.
+`handoff-context --session` and `recall` label the clone.
 
 Known limit: `gemini-web` turns are not labelled until `turn-ingest` carries a clone id.
 
