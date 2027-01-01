@@ -6,16 +6,17 @@ export async function run(command, argv, { stdin = process.stdin, stdout = proce
   const schema = ingest ? REMOTE_INGEST_SCHEMA : HANDOFF_CONTEXT_SCHEMA;
   try {
     if (ingest) {
-      // fork は `--fork --json` だけで受ける。0.17.0 以前はこの引数を本文を読む前に断るので、fork を main として残さない。
+      // fork と clone は `--fork --json` / `--clone --json` だけで受ける。知らない版はこの引数を本文を読む前に断るので、main として残さない。
       const fork = argv.length === 2 && argv[0] === '--fork' && argv[1] === '--json';
-      if (!fork && (argv.length !== 1 || argv[0] !== '--json')) throw new TypeError('E_REMOTE_INPUT');
+      const clone = argv.length === 2 && argv[0] === '--clone' && argv[1] === '--json';
+      if (!fork && !clone && (argv.length !== 1 || argv[0] !== '--json')) throw new TypeError('E_REMOTE_INPUT');
       let body = '';
       stdin.setEncoding('utf8');
       for await (const chunk of stdin) body += chunk;
       let input;
       try { input = JSON.parse(body); }
       catch { throw new TypeError('E_REMOTE_INPUT'); }
-      const result = ingestRemoteTranscript(input, { fork });
+      const result = ingestRemoteTranscript(input, { fork, clone });
       stdout.write(`${JSON.stringify({ schema, status: 'ready', ...result })}\n`);
     } else {
       if (argv.length !== 3 || argv[0] !== '--bot' || argv[2] !== '--json') throw new TypeError('E_REMOTE_INPUT');
@@ -26,7 +27,7 @@ export async function run(command, argv, { stdin = process.stdin, stdout = proce
     return 0;
   } catch (error) {
     const code = error instanceof TypeError ? 'E_REMOTE_INPUT'
-      : ['E_REMOTE_GAP', 'E_REMOTE_CONFLICT'].includes(error.code) ? error.code : 'E_REMOTE_STORE';
+      : ['E_REMOTE_GAP', 'E_REMOTE_CONFLICT', 'E_CLONE_SESSION_CONFLICT'].includes(error.code) ? error.code : 'E_REMOTE_STORE';
     stderr.write(`${JSON.stringify({ schema, status: 'error', code,
       ...(error.expectedCursor ? { expectedCursor: error.expectedCursor } : {}) })}\n`);
     return 1;

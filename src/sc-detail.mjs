@@ -16,6 +16,7 @@
  *       を人間可読なテキストで stdout に出力する。
  *
  * 分身席 (clone) の記録は `--clone <id> [時刻] [--project <path>]` でだけ読める。時刻を省くと全ターン。
+ * リモート端末の分身は `--clone <id> [時刻] --bot <botId>` で、その Bot の保存先を read-only で読む。
  *
  * 注意:
  *   - 現在の作業ディレクトリ（cwd）のプロジェクトに属するターンのみを対象にする
@@ -24,8 +25,11 @@
  *   - 複数セッションの ID を跨いで時刻で検索するので、project_path でフィルタ必須
  */
 
-import { getDb } from './db.mjs';
+import { getDb, openReadOnlyDb } from './db.mjs';
+import { existsSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
+import { sameProjectPath } from './project-path.mjs';
+import { remoteStoreLocation } from './remote-ingest.mjs';
 import { DETAIL_KIND, DETAIL_KIND_VALUES } from './constants.mjs';
 import { cloneIdentityFromEnv } from './session-kind.mjs';
 import { isAntigravitySessionId } from './hosts/identity.mjs';
@@ -95,15 +99,16 @@ function formatTime(unixMs) {
   return `${hh}:${mm}:${ss}`;
 }
 
-/** `--clone <id> [時刻] [--project <path>]`。--project を省くと、分身席の中では本席の project、外では cwd。 */
+/** `--clone <id> [時刻] [--project <path> | --bot <botId>]`。--project を省くと、分身席の中では本席の project、外では cwd。 */
 function parseCloneArgs(args) {
-  const out = { cloneId: null, projectPath: null, time: undefined };
+  const out = { cloneId: null, projectPath: null, botId: null, time: undefined };
   for (let i = 0; i < args.length; i++) {
     const item = args[i];
-    if (item === '--clone' || item === '--project') {
+    if (item === '--clone' || item === '--project' || item === '--bot') {
       const value = args[++i]?.trim();
       if (!value || value.startsWith('-')) throw new Error(`${item} に値がありません`);
       if (item === '--clone') out.cloneId = value;
+      else if (item === '--bot') out.botId = value;
       else if (isAbsolute(value)) out.projectPath = value;
       else throw new Error('--project は絶対パスで指定してください');
     } else if (item.startsWith('-') || out.time !== undefined) {
@@ -111,6 +116,12 @@ function parseCloneArgs(args) {
     } else {
       out.time = item;
     }
+  }
+  if (out.botId) {
+    if (out.projectPath) throw new Error('--bot と --project は同時に指定できません');
+    const location = remoteStoreLocation(out.botId);
+    out.projectPath = location.projectPath;
+    out.dbPath = location.dbPath;
   }
   out.projectPath ??= cloneIdentityFromEnv(process.env)?.projectPath ?? process.cwd();
   return out;
@@ -126,6 +137,10 @@ export function run(argv) {
   const args = argv.filter((item) => item !== '--full');
   let clone = null;
   let arg = args[0];
+  if (args.includes('--bot') && !args.includes('--clone')) {
+    process.stderr.write('[sc-detail] --bot は --clone と一緒に指定してください\n');
+    process.exit(1);
+  }
   if (args.includes('--clone')) {
     try {
       clone = parseCloneArgs(args);
@@ -140,7 +155,7 @@ export function run(argv) {
       '使い方: throughline detail <HH:MM:SS>\n' +
         '       throughline detail <HH:MM:SS>-<HH:MM:SS>\n' +
         '       throughline detail <YYYY-MM-DD>T<HH:MM:SS>\n' +
-        '       throughline detail --clone <id> [<時刻>] [--project <path>]\n' +
+        '       throughline detail --clone <id> [<時刻>] [--project <path> | --bot <botId>]\n' +
         '日付を省くと、今日から遡って、その時刻のターンがある最も新しい日を探します。\n',
     );
     process.exit(1);
@@ -152,12 +167,32 @@ export function run(argv) {
     process.exit(1);
   }
 
-  const db = getDb();
-  const projectPath = clone?.projectPath ?? process.cwd();
-  // 本席の detail は分身の記録を混ぜない。--clone はその分身だけを読む。
-  const kindFilter = clone ? "AND s.session_kind = 'clone' AND s.clone_id = ?" : "AND s.session_kind IS NOT 'clone'";
-  const scope = clone ? [projectPath, clone.cloneId] : [projectPath];
   const label = arg ?? `clone ${clone?.cloneId}`;
+  const notFound = () => {
+    process.stdout.write(
+      `## Throughline /sc-detail\n\n指定時刻 ${label} に該当するターンが見つかりませんでした。\n`,
+    );
+    process.exit(0);
+  };
+
+  // --bot の読み取りは保存先を作らず、移行もしない。無い保存先と schema 15 より前の保存先に clone は無い。
+  if (clone?.botId && !existsSync(clone.dbPath)) notFound();
+  const db = clone?.botId ? openReadOnlyDb(clone.dbPath) : getDb();
+  if (clone?.botId && !db.prepare('PRAGMA table_info(sessions)').all().some((c) => c.name === 'clone_id')) notFound();
+
+  // 本席の detail は分身の記録を混ぜない。--clone はその分身だけを読む。
+  let projectFilter = "lower(s.project_path) = lower(?) AND s.session_kind IS NOT 'clone'";
+  let scope = [process.cwd()];
+  if (clone) {
+    const ids = db
+      .prepare("SELECT session_id, project_path FROM sessions WHERE session_kind = 'clone' AND clone_id = ?")
+      .all(clone.cloneId)
+      .filter((row) => sameProjectPath(row.project_path, clone.projectPath))
+      .map((row) => row.session_id);
+    if (ids.length === 0) notFound();
+    projectFilter = `s.session_id IN (${ids.map(() => '?').join(', ')})`;
+    scope = ids;
+  }
 
   // 指定時刻範囲内のターンを bodies から取得（project_path でフィルタ）
   // bodies と sessions を JOIN して同プロジェクトに絞る
@@ -165,7 +200,7 @@ export function run(argv) {
     `SELECT b.session_id, b.origin_session_id, b.turn_number, b.role, b.text, b.created_at
      FROM bodies b
      JOIN sessions s ON s.session_id = b.session_id
-     WHERE lower(s.project_path) = lower(?) ${kindFilter}
+     WHERE ${projectFilter}
        AND b.created_at BETWEEN ? AND ?
      ORDER BY b.created_at ASC, b.role ASC`,
   );
@@ -184,7 +219,7 @@ export function run(argv) {
         `SELECT MIN(b.created_at) AS oldest
          FROM bodies b
          JOIN sessions s ON s.session_id = b.session_id
-         WHERE lower(s.project_path) = lower(?) ${kindFilter}`,
+         WHERE ${projectFilter}`,
       )
       .get(...scope)?.oldest;
     const today = new Date();
@@ -197,12 +232,7 @@ export function run(argv) {
     }
   }
 
-  if (bodyRows.length === 0) {
-    process.stdout.write(
-      `## Throughline /sc-detail\n\n指定時刻 ${label} に該当するターンが見つかりませんでした。\n`,
-    );
-    process.exit(0);
-  }
+  if (bodyRows.length === 0) notFound();
   // 今日以外の日のターンを返す時は、どの日のターンかを明示する
   const foundDate = formatDate(bodyRows[0].created_at);
   const dateNote = !spec?.from.date && foundDate !== formatDate(Date.now()) ? `（${foundDate}）` : '';
@@ -221,7 +251,8 @@ export function run(argv) {
     const at = turnTimes.get(`${d.origin_session_id}\x00${d.turn_number}`);
     const command = ['throughline detail', ...(clone ? [`--clone ${clone.cloneId}`] : []),
       `${formatDate(at)}T${formatTime(at)}`, '--full',
-      ...(clone && args.includes('--project') ? [`--project ${JSON.stringify(clone.projectPath)}`] : [])].join(' ');
+      ...(clone && args.includes('--project') ? [`--project ${JSON.stringify(clone.projectPath)}`] : []),
+      ...(clone?.botId ? [`--bot ${clone.botId}`] : [])].join(' ');
     const half = LONG_OUTPUT_CHARS / 2;
     return `${text.slice(0, half)}\n…（中略 ${text.length - LONG_OUTPUT_CHARS} 字。全部を出す: ${command}）…\n${text.slice(-half)}`;
   };

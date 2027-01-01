@@ -1046,6 +1046,8 @@ the transcript into execution or writing the local-seat memory database:
 ```bash
 throughline remote-ingest --json < completed-delta.json
 throughline remote-ingest --fork --json < completed-fork-delta.json
+throughline remote-ingest --clone --json < completed-clone-delta.json
+throughline detail --clone <cloneId> [<time>] --bot bot-example
 throughline remote-handoff-context --bot bot-example --json
 ```
 
@@ -1059,6 +1061,11 @@ A read-only fork seat uses `--fork --json` and adds `sessionKind: "fork"`,
 `parentSessionId` and optional `forkId`; the flag and body must agree. Fork
 conversations stay readable explicitly but never enter remote handoff memory.
 Versions before 0.18.0 reject `--fork` before reading stdin.
+A seat clone uses `--clone --json` and adds `sessionKind: "clone"` and `cloneId`
+(0.30.0; older versions refuse `--clone` the same way). A session already stored
+as main, as a fork or under another clone ID returns
+`E_CLONE_SESSION_CONFLICT` and nothing is written. Clone conversations never
+enter remote handoff memory; read them with `detail --clone <cloneId> --bot <botId>`.
 
 Ingestion returns `throughline.remote_ingest.v1` with `status: "ready"` and
 `ackedCursor`. Source, L2 conversation and ACK cursor commit together in a
@@ -1294,6 +1301,7 @@ turn's tool I/O becomes relevant.
 throughline detail 14:23:05                  # single timestamp
 throughline detail 14:23-14:30               # timestamp range
 throughline detail --clone <id> [<time>] [--project <path>]   # one BellTeam seat clone's turns
+throughline detail --clone <id> [<time>] --bot <botId>        # a remote terminal clone's turns
 throughline detail 2026-10-04T14:23:05       # a turn on a specific day
 ```
 
