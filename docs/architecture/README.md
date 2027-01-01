@@ -11,10 +11,10 @@ Throughlineは、5つのhost（Claude Code、Codex、Grok、Cursor、Antigravity
 - [導入・監視・診断・更新・報告](current-lifecycle.md): 製品設定と信用、複数fileの部分確定、readinessと実動作、送信受付/ack/解決。
 - [observer-check](observer-check.md): `throughline observer-check` の要求/応答schema、token、キャンセル、派生cache。
 - [Antigravity capture](antigravity-capture.md): Antigravity CLIの記録、`/tl`と新会話への注入、読取専用の引継ぎ。
-- [remote intake](remote-ingest.md): remote Claude seatの独立store。
+- [remote intake](remote-ingest.md): remote端末の席（Claudeは元の行、ほかのAIは完了ターン）の独立store。
 - [fork session isolation](fork-session-isolation.md): 読取専用forkの除外規則。
 - [clone session isolation](clone-session-isolation.md): BellTeam分身席の記録の分離（schema v15）。
-- [turn intake](turn-ingest.md): hookを持たないhost（BellTeamのgemini-web）が完了ターンを渡す `turn-ingest`。
+- [turn intake](turn-ingest.md): transcriptを読めないhost（BellTeamのgemini-webとOpenCode）が完了ターンを渡す `turn-ingest`。
 - 設計の索引は[docs/00_overview.md](../00_overview.md)、記録/復元の図は[README](../../README.md#three-layer-memory-model)、Codex継続は[docs/05](../05_codex_first_roadmap.md)。
 
 ## 対応host
@@ -79,7 +79,7 @@ flowchart TB
 
 ## 共通契約
 
-- **remote intake**: remote Claude seatは製品所有の別storeに記録し、既存のrecent-session rendererを再利用する。関数/データフロー/保存境界/CLI接続の正本は[remote intake](remote-ingest.md)。remote recordは共有DB schemaとhost hookを変えない。
+- **remote intake**: remote端末の席は製品所有の別storeに記録し、既存のrecent-session rendererを再利用する。関数/データフロー/保存境界/CLI接続の正本は[remote intake](remote-ingest.md)。remote recordは共有DB schemaとhost hookを変えない。
 - **fork隔離**: 読取専用fork sessionは `sessions`（schema v13）にlabelが付き、自動の主記憶選択・merge・初回promptのhandoffから除外される。明示的な読取ではlabel付きで参照できる。正本は[fork session isolation](fork-session-isolation.md)。
 - **保存先**: DB、log、state、receipt、runtime errorとその設定の全pathは `src/storage-roots.mjs` が `THROUGHLINE_HOME` または既定値から決める。hostは `THROUGHLINE_HOME`、`storage locate --json`、`storage export --to <dir> --json` だけを使う。正本は[ADR 0073](../adr/0073-storage-location-and-export-contract.md)。
 - **hook設定の生成**: `install` と `harness-entries --json` は `src/cli/install.mjs` の同じbuilder群を使う。共有CLI fileの単独writerであるhostは `install` ではなく `harness-entries` を適用する（Antigravityは `--antigravity`）。正本は[ADR 0074](../adr/0074-harness-entries-contract.md)。

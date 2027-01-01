@@ -48,6 +48,7 @@ fork's new session ID. A Codex fork rollout carries native `forked_from_id` in
 | `turn-processor` Stop | `markForkSessionFromEnv` before merge-target and bodies | Label survives restart/replay; a fork that skipped SessionStart is still labelled before its first body |
 | `codex-hook` / `codex-capture` CLI -> `captureCodexRolloutToDb({fork})` | env marker **and** rollout `forked_from_id` (`codex-thread-index` candidate) | `forkLabel: 'marked'`; env without `forked_from_id` = `not_fork_rollout` (thread mismatch, left main); `forked_from_id` without env = user's own Codex fork, left main |
 | `remote-ingest --fork --json` -> `ingestRemoteTranscript(input, {fork})` | flag + body `sessionKind: 'fork'`, `parentSessionId`, optional `forkId` | Labels the remote session row before bodies; flag/body disagreement is `E_REMOTE_INPUT`; 0.17.0 and older refuse the flag before stdin |
+| `turn-ingest` -> `ingestTurns` | `markForkSessionFromEnv` before bodies | Env marker labels the session; its turns stay out of automatic memory (0.31.0) |
 | `claude-auto-handoff.requestClaudeAutoHandoff` (PreCompact) | `forkIdentityFromEnv` | `skipped`/`fork_session`, compaction passes, no record or successor. Codex auto handoff already runs only for Codex Desktop threads |
 | Automatic selectors | `session-kind.mainSessionFilter(db)` | SQL fragment `AND session_kind IS NULL`, or empty on a DB without the column (read-only opens do not migrate) |
 | `session-start.findLatestClaudePredecessor` | main filter | A fork never becomes the `/clear` predecessor |

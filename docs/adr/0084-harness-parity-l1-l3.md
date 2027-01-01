@@ -37,6 +37,7 @@ Each host summarizes with its own CLI, lowest tier, effort `low`; failure stores
 | grok | `grok --prompt-file` | `grok-4.7` | `low` |
 | cursor | `cursor-agent` (POSIX fallback `agent`) | `composer-2.5` | none |
 | antigravity, gemini-web | `agy` | `gemini-helium-low` | in the model name |
+| opencode | `opencode run` ([ADR 0090](0090-opencode-and-remote-turns.md)) | `gemini-flash-lite-latest` of the seat's fuel | none |
 
 - `THROUGHLINE_L1_MODEL_<HOST>` / `THROUGHLINE_L1_EFFORT_<HOST>` win over the global
   `THROUGHLINE_L1_MODEL` / `THROUGHLINE_L1_EFFORT`. A global model now applies to every host.

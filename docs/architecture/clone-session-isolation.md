@@ -59,6 +59,7 @@ flowchart TD
 | `claude-auto-handoff` PreCompact | `skipped`/`clone_session` |
 | `codex-hook`, `codex-capture` | no `forked_from_id` needed; no monitor state or `tasks.json` |
 | Antigravity start / Stop | label under the seat's project; no `/tl` baton |
+| `turn-ingest` | label before bodies, under the seat's project; refusal is `E_CLONE_SESSION_CONFLICT` and stores nothing |
 
 Readers: `auditor-context` and `caveat-context` accept the seat's project or that
 clone's own workspace. `throughline detail` excludes clones;
@@ -70,7 +71,8 @@ A terminal member's clone is also stored on the server by
 [`remote-ingest --clone`](remote-ingest.md#seat-clones) and read there with `--bot <botId>`.
 `handoff-context --session` and `recall` label the clone.
 
-Known limit: `gemini-web` turns are not labelled until `turn-ingest` carries a clone id.
+`turn-ingest` labels by the same launcher marker in the environment of its call (0.31.0), so the process that
+calls it for a clone must pass the marker on.
 
 Connections: [README](README.md), [fork session isolation](fork-session-isolation.md),
 [observer-check](observer-check.md), [current-projections](current-projections.md).
