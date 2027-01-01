@@ -73,6 +73,8 @@ const REMOTE_CONTROL_OVERRIDE_ENV = 'THROUGHLINE_AUTO_HANDOFF_REMOTE_CONTROL';
 
 // 席に残った requested / failed は取り下げる。一般の会話の failed は再停止しない。
 const RETRYABLE_STATES = new Set(['requested', 'failed']);
+// 後継を立てる前の確認で決まる失敗。利用者がサインインすれば直る。
+const SIGN_IN_ERRORS = new Set(['handoff_authentication_required', 'handoff_authentication_check_failed']);
 // 後継の最初の指示は、worker が後継の ID を記録へ写す前に届くことがある（launching）。
 const ACCEPTABLE_STATES = new Set(['launching', 'launched', 'sent', 'unknown']);
 /** 後継が立っている状態。 */
@@ -398,13 +400,22 @@ export function requestClaudeAutoHandoff({
   now = Date.now(),
   dir = claudeAutoHandoffDir(),
   platform = process.platform,
+  spawn = spawnPortableSync,
 }) {
   const sessionId = payload?.session_id;
   if (typeof sessionId !== 'string' || !sessionId) throw new Error('Missing session_id in PreCompact payload');
   // subagent の中の圧縮。payload の session_id は親の会話を指すので、親の記録には触らない。
   if (payload.agent_id) return { status: 'skipped', block: false, reason: 'subagent_compact', sessionId };
   const path = recordPath(sessionId, dir);
-  const existing = readClaudeAutoHandoff(sessionId, dir);
+  let existing = readClaudeAutoHandoff(sessionId, dir);
+  const seat = isAitermSeatConversation(env, sessionId);
+  // サインインの失敗は利用者が直せる。自動圧縮のたびに1回だけ確かめ、直っていれば記録の無い会話として引き継ぐ（ADR 0067）。
+  // 圧縮を止める前に確かめる。直っていなければ記録を保ち、今までどおり圧縮を通す。
+  if (payload.trigger === 'auto' && !seat && existing && SIGN_IN_ERRORS.has(existing.error_code)
+    && failedWithoutSuccessor(existing, dir) && !claudeSignInError({ cwd: existing.project_path, env, spawn })) {
+    withdrawRecord(sessionId, dir);
+    existing = null;
+  }
   // 有効判定は会話を起動した project で行う。hook の cwd は Bash の cd に追従する。
   // 会話が別の project へ移っている時（Claude Desktop）は、移った先で行う。
   const relocated = readClaudeRelocatedCwd(payload.transcript_path);
@@ -422,7 +433,6 @@ export function requestClaudeAutoHandoff({
     if (existing?.state === 'requested') rmSync(path, { force: true });
     return { status: 'skipped', block: false, reason: 'manual_compact', sessionId, projectPath };
   }
-  const seat = isAitermSeatConversation(env, sessionId);
   // 席の会話に、後継を立てる前の記録が残っている（席を外す前の版が予約した）。取り下げて、圧縮を通す。
   const withdrawn = seat && existing && RETRYABLE_STATES.has(existing.state);
   if (withdrawn) withdrawRecord(sessionId, dir);
@@ -1061,7 +1071,7 @@ function failedHandoffOutput(record) {
 
 /**
  * 最初の要求だけが worker を起動し、道具を保留して結果を待つ。後継も受領も無い失敗では、
- * 失敗を明示して道具を通す。同じ失敗を次の道具で再試行しない（ADR 0067）。
+ * 失敗を1回だけ明示して道具を通す。同じ失敗を次の道具で再試行せず、くり返し伝えもしない（ADR 0067）。
  * 席に残った requested / failed は取り下げる（ADR 0057）。
  * @returns {Promise<object|null>} Claude Code へ返す hook 出力
  */
@@ -1084,7 +1094,8 @@ export async function stopClaudeTurnForHandoff({
       withdrawRecord(sessionId, dir);
       return null;
     }
-    if (record.state === 'failed') return failedWithoutSuccessor(record, dir) ? failedHandoffOutput(record) : stopOutput(record, dir);
+    // 失敗は、worker を待った呼び出し（下）が1回だけ伝える。それ以後の道具は黙って通す。
+    if (record.state === 'failed') return failedWithoutSuccessor(record, dir) ? null : stopOutput(record, dir);
     // 同じ応答に並んだ道具の hook は同時に走る。立ち上げは1回だけ。
     const claim = join(dir, `${sessionId}.claim`);
     let claimed = true;
@@ -1241,6 +1252,19 @@ function successorEnv(env) {
   return next;
 }
 
+/** 後継と同じ cwd・環境で `claude auth status` を1回読む。サインイン済みなら null、それ以外は固定の理由。認証情報は読まない。 */
+function claudeSignInError({ cwd, env, spawn }) {
+  const auth = spawn('claude', ['auth', 'status', '--json'], {
+    cwd, env: successorEnv(env), encoding: 'utf8', timeout: 10_000,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let status;
+  try { status = JSON.parse(auth.stdout); }
+  catch { return 'handoff_authentication_check_failed'; }
+  if (status?.loggedIn === false) return 'handoff_authentication_required';
+  return auth.error || auth.status !== 0 || status?.loggedIn !== true ? 'handoff_authentication_check_failed' : null;
+}
+
 /**
  * 継続の指示を付けて後継を立て、後継の最初の指示が受領を残すのを待つ。失敗は固定の理由を記録して止まる。
  * 受領を確かめられない時も、後継を立て直さない（同じ指示を持った会話を2つ作らない）。
@@ -1283,15 +1307,8 @@ export async function runClaudeAutoHandoffWorker(sessionId, {
   // 後継の最初の指示が、これを現在地として受け取る。前の引き継ぎの受領が残っていれば消す。
   rmSync(acceptancePath(sessionId, dir), { force: true });
   if (platform !== 'win32' && record.remote_control?.wanted) {
-    const auth = spawn('claude', ['auth', 'status', '--json'], {
-      cwd: record.project_path, env: successorEnv(env), encoding: 'utf8', timeout: 10_000,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    let status;
-    try { status = JSON.parse(auth.stdout); }
-    catch { return fail('handoff_authentication_check_failed'); }
-    if (status?.loggedIn === false) return fail('handoff_authentication_required');
-    if (auth.error || auth.status !== 0 || status?.loggedIn !== true) return fail('handoff_authentication_check_failed');
+    const signInError = claudeSignInError({ cwd: record.project_path, env, spawn });
+    if (signInError) return fail(signInError);
   }
   await waitForStoppedToolUse(record, { timeoutMs: transcriptTimeoutMs, pollMs });
   const inFlight = record.transcript_path ? snapshotInFlight(record, dir) : null;

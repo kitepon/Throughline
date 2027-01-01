@@ -165,7 +165,7 @@ throughline auto-handoff disable --host claude
 throughline auto-handoff status --host claude --operation <handoff-id> --json
 ```
 
-後継の立ち上げに失敗し、後継も受領も無い時は、失敗を明示して旧い会話の作業と圧縮を通します。同じ失敗で再停止・再起動せず、保存済みの内容と失敗の記録を保持します（[ADR 0067](docs/adr/0067-claude-failed-handoff-releases-source.md)）。後継や受領が存在する時と、配送の結果が不明な時は二重実行を防ぐため旧い会話を止め、指示を再送しません。圧縮を止めた後にモデルが道具を呼ばずにターンを終えた時は、後継を立てず、引き継ぎ要求を取り下げます。そのターンは通常のStopで保存されます。
+後継の立ち上げに失敗し、後継も受領も無い時は、失敗を1回だけ明示して旧い会話の作業と圧縮を通します。同じ失敗で再停止・再起動せず、保存済みの内容と失敗の記録を保持します。端末の `claude` がサインインしていないための失敗は、サインインし直した後の次の自動圧縮で引き継ぎ直します（[ADR 0067](docs/adr/0067-claude-failed-handoff-releases-source.md)）。後継や受領が存在する時と、配送の結果が不明な時は二重実行を防ぐため旧い会話を止め、指示を再送しません。圧縮を止めた後にモデルが道具を呼ばずにターンを終えた時は、後継を立てず、引き継ぎ要求を取り下げます。そのターンは通常のStopで保存されます。
 
 引き継いだ後の旧い会話へ入力が届いた時は、モデルを動かさずに止めて、後継の会話へ届けます（[ADR 0062](docs/adr/0062-claude-handed-off-conversation-blocks-input.md)、[ADR 0063](docs/adr/0063-claude-handed-off-input-is-forwarded-to-successor.md)）。旧い会話へ打った文と、旧い会話が裏で起こした作業の完了通知が対象です。打った人には「届いた入力は、後継の会話へ渡しました」と後継を開く命令が返ります。手すきの後継はすぐ動き、作業中の後継は次の道具の前に読みます。後継が止まっている時（`claude stop`・Claude Codeの片付け）は、旧い会話へ人が打った文の時だけ、後継を起こしてその文を最初の入力として渡します（[ADR 0064](docs/adr/0064-claude-stopped-successor-is-woken-by-human-input.md)）。止まっていると確かめられない時と、完了通知の時は起こさず、後継を開いて何か入力した時に届きます。後継の画面では、運ばれた入力は利用者の発言の形ではなく、フックからの通知か文脈の形で出ます。届くまでの間、入力の本文は`~/.throughline/claude-auto-handoff/inbox/`に置かれます（本人だけが読める権限。届けたら消します）。
 

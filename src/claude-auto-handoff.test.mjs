@@ -73,6 +73,7 @@ function request(dir, overrides = {}) {
     env: overrides.env ?? {}, config: overrides.config ?? ENABLED, openDb: () => db, dir, now: overrides.now ?? 1_000,
     // 試験の project は POSIX の書き方（/work/app）。Windows の CI でも同じ値で比べる
     platform: overrides.platform ?? 'linux',
+    spawn: overrides.spawn ?? (() => assert.fail('must not read the sign-in state')),
   });
   return { result, db };
 }
@@ -449,7 +450,8 @@ test('PreToolUse: worker の起動失敗は元の会話を通し、道具でも�
   const failed = readClaudeAutoHandoff(SESSION, dir);
   assert.deepEqual([failed.state, failed.error_code], ['failed', 'handoff_worker_start_failed']);
   const launched = [];
-  assert.equal((await stopClaudeTurnForHandoff({ payload, dir, launchWorker: async id => launched.push(id) })).continue, true);
+  // 次の道具: 立ち上げ直さず、失敗もくり返し伝えない
+  assert.equal(await stopClaudeTurnForHandoff({ payload, dir, launchWorker: async id => launched.push(id) }), null);
   assert.deepEqual(launched, []);
   assert.deepEqual(readClaudeAutoHandoff(SESSION, dir), failed);
   assert.deepEqual([request(dir).result.status, request(dir).result.block], ['failed', false]);
@@ -863,7 +865,7 @@ test('worker: 立ち上げの失敗は固定の理由を残し、受領を確か
     if (state === 'failed') {
       const output = await stopClaudeTurnForHandoff({ payload: { session_id: SESSION }, dir,
         launchWorker: async () => assert.fail('failed handoff must not relaunch') });
-      assert.equal(output.continue, true, code);
+      assert.equal(output, null, code);
       assert.equal(request(dir).result.block, false, code);
       assert.deepEqual(readClaudeAutoHandoff(SESSION, dir), record, '失敗原本と記憶を保持する');
     }
@@ -1072,7 +1074,7 @@ test('worker: macOSの表示接続を拒否された時は、不可視の後継�
   assert.deepEqual(launches, [true], '表示無しでの再起動はしない');
   assert.equal(record.state, 'failed'); assert.equal(record.error_code, 'handoff_remote_control_unavailable');
   assert.equal(record.successor, null);
-  assert.equal((await stopClaudeTurnForHandoff({ payload: { session_id: sessionId }, dir })).continue, true);
+  assert.equal(await stopClaudeTurnForHandoff({ payload: { session_id: sessionId }, dir }), null);
   assert.deepEqual(record.remote_control, { wanted: true, state: 'unavailable' });
   assert.equal(publicClaudeAutoHandoff(record).remote_control_state, 'unavailable');
   assert.equal(publicClaudeAutoHandoff(record).desktop_state, 'waiting', 'Desktop へ開く印は変わらない');
@@ -1932,6 +1934,59 @@ test('Windows: publish a terminal failure when the worker can finish, without a 
   assert.equal(readClaudeAutoHandoff(SESSION,dir).state,'stopped');
 }));
 
+// ADR 0067 (amended): a sign-in failure is repaired by the user, so the next automatic compaction asks once more.
+const AUTH_FAILED = { state: 'failed', successor: null, accepted_at: null, remote_control: { wanted: true, state: null } };
+const SEAT_ENV = { AITERM_AGENT_LAUNCH_ID: 'abc', AITERM_AGENT_KIND: 'claude', AITERM_AGENT_VENDOR_SESSION_ID: SESSION };
+const signIn = (calls, answer) => (command, args, options) => { calls.push([command, args, options.cwd, options.timeout]); return answer; };
+
+test('PreCompact: a sign-in failure starts a new handoff once the CLI is signed in again', () => withDir(async dir => {
+  for (const code of ['handoff_authentication_required', 'handoff_authentication_check_failed']) {
+    writeRecord(dir, SESSION, { ...AUTH_FAILED, error_code: code });
+    writeFileSync(join(dir, `${SESSION}.claim`), '');
+    const calls = [];
+    const { result } = request(dir, { spawn: signIn(calls, { status: 0, stdout: '{"loggedIn":true}' }) });
+    assert.deepEqual(calls, [['claude', ['auth', 'status', '--json'], '/work/app', 10_000]]);
+    assert.deepEqual([result.status, result.block], ['requested', true], code);
+    assert.notEqual(result.handoffId, `h-${SESSION}`);
+    assert.equal(existsSync(join(dir, `${SESSION}.claim`)), false);
+    const launched = [];
+    const output = await stopClaudeTurnForHandoff({ payload: { session_id: SESSION, tool_name: 'Read' }, dir, launchWorker: async id => launched.push(id) });
+    assert.deepEqual([launched, output.continue], [[SESSION], false]);
+    rmSync(join(dir, `${SESSION}.json`)); rmSync(join(dir, `${SESSION}.claim`));
+  }
+}));
+
+test('PreCompact: a sign-in failure that is not repaired keeps its record and lets compaction through, one check per compaction', () => withDir(dir => {
+  for (const answer of [{ status: 1, stdout: '{"loggedIn":false}' }, { status: 0, stdout: 'not JSON' }, { status: 0, stdout: '{}' },
+    { status: 1, stdout: '{"loggedIn":true}' }]) {
+    writeRecord(dir, SESSION, { ...AUTH_FAILED, error_code: 'handoff_authentication_required' });
+    const before = readClaudeAutoHandoff(SESSION, dir), calls = [];
+    const { result } = request(dir, { spawn: signIn(calls, answer) });
+    assert.deepEqual([result.status, result.block, result.reason], ['failed', false, 'handoff_authentication_required']);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(readClaudeAutoHandoff(SESSION, dir), before);
+  }
+}));
+
+test('PreCompact: no sign-in check for another failure, a record with a successor, a manual compact, a seat or a subagent', () => withDir(dir => {
+  // request() fails the test when the sign-in state is read.
+  const unchanged = (fields, overrides, expected) => {
+    writeRecord(dir, SESSION, { ...AUTH_FAILED, error_code: 'handoff_authentication_required', ...fields });
+    const before = readClaudeAutoHandoff(SESSION, dir);
+    const { result } = request(dir, overrides);
+    assert.deepEqual([result.status, result.block], expected);
+    assert.deepEqual(readClaudeAutoHandoff(SESSION, dir), before);
+  };
+  unchanged({ error_code: 'handoff_successor_launch_failed' }, {}, ['failed', false]);
+  unchanged({ successor: { short_id: SUCCESSOR.slice(0, 8), session_id: SUCCESSOR } }, {}, ['already_requested', true]);
+  unchanged({}, { payload: { trigger: 'manual' } }, ['skipped', false]);
+  unchanged({}, { payload: { agent_id: 'agent-1' } }, ['skipped', false]);
+  // A seat withdraws the record without asking (ADR 0057).
+  writeRecord(dir, SESSION, { ...AUTH_FAILED, error_code: 'handoff_authentication_required' });
+  assert.equal(request(dir, { env: SEAT_ENV }).result.reason, 'aiterm_seat');
+  assert.equal(readClaudeAutoHandoff(SESSION, dir), null);
+}));
+
 for (const platform of ['linux', 'darwin']) for (const [label, auth, code] of [
   ['unauthenticated', { status: 1, stdout: '{"loggedIn":false}' }, 'handoff_authentication_required'],
   ['malformed', { status: 0, stdout: 'not JSON' }, 'handoff_authentication_check_failed'],
@@ -1948,7 +2003,7 @@ for (const platform of ['linux', 'darwin']) for (const [label, auth, code] of [
     assert.equal(record.error_code, code);
     assert.equal(record.successor, null);
     assert.equal(record.accepted_at, null);
-    assert.equal((await stopClaudeTurnForHandoff({ payload: { session_id: SESSION }, dir })).continue, true);
+    assert.equal(await stopClaudeTurnForHandoff({ payload: { session_id: SESSION }, dir }), null);
   }));
 }
 
@@ -1967,7 +2022,7 @@ test('Linux Desktop handoff: rejected remote control never falls back to an invi
   assert.equal(record.state, 'failed');
   assert.equal(record.error_code, 'handoff_remote_control_unavailable');
   assert.equal(record.successor, null);
-  assert.equal((await stopClaudeTurnForHandoff({ payload: { session_id: SESSION }, dir })).continue, true);
+  assert.equal(await stopClaudeTurnForHandoff({ payload: { session_id: SESSION }, dir }), null);
 }));
 
 for (const platform of ['linux', 'darwin']) for (const mode of ['authenticated', 'api-error', 'other-api-error', 'no-registration', 'no-model-progress', 'missing-model', 'launch-timeout', 'invalid-entries']) {
