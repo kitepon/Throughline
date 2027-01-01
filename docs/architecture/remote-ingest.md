@@ -1,4 +1,4 @@
-# Remote Claude transcript intake
+# Remote terminal transcript intake
 
 Owner: Throughline. Consumer: BellTeam execution C7 (PR 765). Completion source:
 Aiterm `agent_done` / Claude Stop, remote-terminal contract at `b35eb48`.
@@ -13,7 +13,7 @@ consumes one JSON object on stdin:
 {
   botId: string,
   sessionName: string,
-  launchId: string, // native 32 hex launch identity
+  launchId: string, // native launch identity: 32 hex, or a UUID (0.31.0)
   claudeSessionId: string,
   entries: string[],
   cursor: { claudeSessionId: string, offset: number },
@@ -38,6 +38,9 @@ Success is `{schema: 'throughline.remote_ingest.v1', status: 'ready', ackedCurso
 disclosure. Execution adapts these to `ingest(input) -> {ackedCursor}` and
 `handoffContext({botId}) -> string`; it must not import private source or read DBs.
 
+A seat of any other AI sends completed turns instead of lines ([below](#turns-of-the-other-ais)). The rest of this
+section is the line form.
+
 Every entry is one complete original JSONL line including LF/CRLF. Cursor offset
 is the exclusive original UTF-8 byte offset, starting at zero. Range start is
 `end - sum(byteLength(entries))`. Cursor and enclosing session IDs must agree.
@@ -46,6 +49,54 @@ by the latest native-confirmed Stop; execution waits for completion after a
 mid-turn reconnect. No unfinished tail is forwarded. A line flushed after Stop
 is included in a later completed read. A transport byte page can split a logical
 turn: later bytes update its projection without duplicating the pair.
+
+## Turns of the other AIs
+
+Since 0.31.0. Producer: `aiterm-transcript-read`, `aiterm.transcript-turns.v1`; BellTeam passes it on without
+naming a harness. Same command, same `--fork` / `--clone` forms and fields, same answer. In place of
+`claudeSessionId`, `entries` and the byte cursor:
+
+```ts
+{
+  conversationId: string,   // [A-Za-z0-9._-]{1,128}; the scope in which a turnNumber is never reused
+  turns: [{                 // completed turns, turnNumber strictly increasing; may be empty
+    turnNumber: number,     // positive safe integer; gaps are allowed
+    user: string,           // non-empty
+    assistant: string,      // non-empty
+    completedAt?: string    // ISO 8601 with a time zone; absent when the native record has none
+  }],
+  cursor: { conversationId: string, offset: number } // offset >= the last turnNumber of the batch
+}
+```
+
+A body with fields of both forms is `E_REMOTE_INPUT`. 0.30.0 and older refuse this form the same way and store
+nothing, so the caller needs no version check. Success answers `ackedCursor` = the `cursor` of the request.
+There is no gap or conflict answer: the caller may start again from any turn, and must never get stuck.
+
+| Stored state of (conversation, turnNumber) | Incoming turn | Next state |
+| --- | --- | --- |
+| absent | valid | stored; time = `completedAt` (a future one is clamped to now), else the ingest time |
+| stored, same texts | replay | unchanged, its time too; the session's recency does not move |
+| stored, other text | replay | both texts replaced; time = `completedAt`, else the first time is kept |
+| session that cannot take the clone label | any | unchanged, `E_CLONE_SESSION_CONFLICT` |
+| any | DB busy or other failure | transaction rolled back, `E_REMOTE_STORE`; send again |
+
+One session per `(botId, conversationId)` in the same per-Bot store, `remote-turns-<sha256>`, so it cannot meet a
+Claude session (`remote-claude-<sha256>`). The label is set before the bodies, as in the line form. An empty batch is
+acknowledged and creates no main session. `remote-handoff-context` and `detail --clone --bot` need no change. These turns have no L3.
+Past the 20-turn window L1 is written by `claude`, as for the line form: the harness is not in the request.
+
+```mermaid
+flowchart LR
+  Read[aiterm-transcript-read turns] --> Exec[BellTeam execution]
+  Exec -->|remote-ingest, turns form| Tx[ingestRemoteTurns: BEGIN IMMEDIATE]
+  Tx --> Label{fork or clone label}
+  Label -->|refused| Conflict[E_CLONE_SESSION_CONFLICT, rolled back]
+  Label -->|set, or main| Upsert[upsert pairs by turnNumber]
+  Upsert --> Store[(per-Bot store: sessions, bodies)]
+  Store --> Ack[ACK cursor, then L1 if needed]
+  Store -->|main only| Handoff[remote-handoff-context]
+```
 
 ## Seat clones
 

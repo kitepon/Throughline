@@ -7,11 +7,11 @@
  *   - strict（明示の `codex-summarize` と Codex 自動継続）は、raw L2 へ落とさず explicit error にする。
  *   - 要約の目標量は削減割合で決める（既定 1/5 = 0.2）。
  *
- * 設定 (env。`<HOST>` は CLAUDE / CODEX / GROK / CURSOR / ANTIGRAVITY / GEMINI_WEB):
+ * 設定 (env。`<HOST>` は CLAUDE / CODEX / GROK / CURSOR / ANTIGRAVITY / GEMINI_WEB / OPENCODE):
  *   - THROUGHLINE_L1_MODEL_<HOST> → THROUGHLINE_L1_MODEL → host の既定
  *   - THROUGHLINE_L1_EFFORT_<HOST> → THROUGHLINE_L1_EFFORT → host の既定
  *   - THROUGHLINE_L1_RATIO: 削減割合 (0 < r <= 1、既定 0.2)。不正値は explicit error。
- *   - THROUGHLINE_{CLAUDE,CODEX,GROK,CURSOR,AGY}_CLI_BIN: CLI の実行ファイル
+ *   - THROUGHLINE_{CLAUDE,CODEX,GROK,CURSOR,AGY,OPENCODE}_CLI_BIN: CLI の実行ファイル
  *
  * 子 process は隔離した空の cwd（~/.throughline/l1-workdir/）で起動し、再帰ガードの env を渡す。
  * 本文は外から来たものなので、道具・MCP を使えない形で起動する (SEC-285)。
@@ -35,6 +35,8 @@ export const L1_HOST_DEFAULTS = Object.freeze({
   cursor: { model: 'composer-2.5', effort: null },
   antigravity: { model: 'gemini-helium-low', effort: 'low' },
   'gemini-web': { model: 'gemini-helium-low', effort: 'low' },
+  // provider は席の燃料で決まる（resolveL1Backend）。
+  opencode: { model: 'gemini-flash-lite-latest', effort: null },
 });
 const HOST_MODES = { 'claude-primary': 'claude', 'codex-primary': 'codex' };
 const L1_DEFAULT_RATIO = 0.2; // 元テキストの 1/5
@@ -57,8 +59,10 @@ function ensureWorkdir() {
 export function resolveL1Backend(host, env = process.env) {
   const defaults = L1_HOST_DEFAULTS[host];
   const suffix = host.toUpperCase().replaceAll('-', '_');
+  // opencode の既定は席の燃料のモデル。もう一方の燃料へは移らない（ADR 0090）。
+  const fuel = host === 'opencode' ? (env.GEMINI_API_KEY ? 'google/' : 'google-ai-plan/') : '';
   return {
-    model: env[`THROUGHLINE_L1_MODEL_${suffix}`] || env.THROUGHLINE_L1_MODEL || defaults.model,
+    model: env[`THROUGHLINE_L1_MODEL_${suffix}`] || env.THROUGHLINE_L1_MODEL || `${fuel}${defaults.model}`,
     effort: defaults.effort && (env[`THROUGHLINE_L1_EFFORT_${suffix}`] || env.THROUGHLINE_L1_EFFORT || defaults.effort),
   };
 }
@@ -206,6 +210,27 @@ function hostInvocation(host, l2Text, { env, ratio }) {
       commands: explicit ? [explicit] : ['cursor-agent', ...(process.platform === 'win32' ? [] : ['agent'])],
       args: ['-p', '--trust', '--model', model, '--mode', 'ask', '--output-format', 'text', combined] };
   }
+  if (host === 'opencode') {
+    const configDir = join(L1_WORKDIR, 'opencode-config'); // 空のまま: 利用者の規則・MCP を読ませない
+    ensurePrivateDir(configDir);
+    const provider = model.split('/')[0];
+    const childEnv = {
+      ...l1SummarizerEnv(env),
+      OPENCODE_CONFIG_CONTENT: JSON.stringify({ enabled_providers: [provider], permission: { '*': 'deny' } }),
+      OPENCODE_CONFIG_DIR: configDir,
+      BELLTEAM_OPENCODE_HOOKS: 'off',
+      OPENCODE_CONFIG_PROJECT_DISABLE: '1',
+      OPENCODE_DISABLE_PROJECT_CONFIG: '1',
+      OPENCODE_DISABLE_AUTOUPDATE: '1',
+      OPENCODE_DISABLE_FREE_MODELS: '1',
+      OPENCODE_DISABLE_FILEWATCHER: '1',
+    };
+    if (provider === 'google-ai-plan') {
+      for (const name of ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY']) delete childEnv[name];
+    }
+    return { source: 'opencode-cli', commands: [bin('THROUGHLINE_OPENCODE_CLI_BIN', 'opencode')], input: combined, env: childEnv,
+      args: ['run', '--standalone', '--format', 'json', '--archived', '--title', 'throughline-l1', '--model', model] };
+  }
   // antigravity / gemini-web。モデル名が effort を含む時は --effort を付けない。
   return { source: 'agy-cli', commands: [bin('THROUGHLINE_AGY_CLI_BIN', 'agy')],
     args: ['--model', model, ...(/-(low|medium|high|xhigh|max)$/.test(model) ? [] : ['--effort', effort]),
@@ -242,8 +267,40 @@ function removeAgyConversation(id, command, env) {
   }
 }
 
+const OPENCODE_SESSION_ID = /^ses_[A-Za-z0-9]+$/;
+
+/** `opencode run --format json` は失敗でも exit 0 のことがある。stop まで届き、error も道具もない時だけ要約とする。 */
+function parseOpencodeOutput(stdout) {
+  let sessionId = null;
+  let stopped = false;
+  let rejected = false;
+  const texts = [];
+  for (const line of String(stdout ?? '').split('\n')) {
+    let event;
+    try { event = JSON.parse(line); } catch { continue; }
+    if (OPENCODE_SESSION_ID.test(event?.sessionID ?? '')) sessionId = event.sessionID;
+    if (event?.type === 'error' || event?.type === 'tool_use') rejected = true;
+    else if (event?.type === 'text') texts.push(event.part?.text ?? '');
+    else if (event?.type === 'step_finish' && event.part?.reason === 'stop') stopped = true;
+  }
+  return { sessionId, text: stopped && !rejected ? texts.join('') : '', invalid: rejected || !stopped };
+}
+
+/** `opencode run` は会話を残すので消す。時間切れでも、出力が会話を名指していれば消す。失敗は要約を変えない。 */
+function removeOpencodeSession(id, command, env) {
+  if (!id) return;
+  try {
+    const result = spawnPortableSync(command, ['session', 'delete', '--standalone', id], {
+      input: '', encoding: 'utf8', timeout: 30_000, env, cwd: L1_WORKDIR,
+    });
+    if (result.status !== 0) throw new Error(`opencode session delete: ${result.error?.code ?? `exit_${result.status}`}`);
+  } catch (error) {
+    logHookFailure('L1_OPENCODE_CLEANUP_FAILED', error);
+  }
+}
+
 function runHostCli(host, l2Text, options) {
-  const { source, commands, args, input, timeout = CLI_TIMEOUT_MS, retries = 0, cleanup } =
+  const { source, commands, args, input, env = l1SummarizerEnv(options.env), timeout = CLI_TIMEOUT_MS, retries = 0, cleanup } =
     hostInvocation(host, l2Text, options);
   let reason = 'spawn_error'; // bounded token, never prompt or L2 text
   try {
@@ -253,7 +310,7 @@ function runHostCli(host, l2Text, options) {
       for (const command of commands) {
         used = command;
         result = spawnPortableSync(command, args, {
-          input: input ?? '', encoding: 'utf8', timeout, env: l1SummarizerEnv(options.env), cwd: L1_WORKDIR,
+          input: input ?? '', encoding: 'utf8', timeout, env, cwd: L1_WORKDIR,
         });
         if (result.error?.code !== 'ENOENT') break;
       }
@@ -264,6 +321,11 @@ function runHostCli(host, l2Text, options) {
         output = parsed?.response;
         invalid = !parsed;
         removeAgyConversation(parsed?.conversation_id, used, options.env);
+      } else if (source === 'opencode-cli') {
+        const parsed = parseOpencodeOutput(result.stdout);
+        output = parsed.text;
+        invalid = parsed.invalid;
+        removeOpencodeSession(parsed.sessionId, used, env);
       }
       const summary = result.status === 0 ? output?.trim() : '';
       if (summary) return { summary, fromFallback: false, source };

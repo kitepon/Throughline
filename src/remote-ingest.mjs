@@ -9,6 +9,7 @@ import { groupTranscriptTurns, parseJsonlEntries, parseTranscript } from './tran
 import { backfillDetails, buildTurnTuples } from './detail-backfill.mjs';
 import { needsLazyL1, triggerLazyL1BestEffort } from './l1-worker-trigger.mjs';
 import { logHookFailure } from './hook-failure-log.mjs';
+import { TURN_START_PROMPT } from './turn-start.mjs';
 import { CLAUDE_HOST } from './hosts/identity.mjs';
 import { markForkSession, registerCloneSession } from './session-kind.mjs';
 import { applyAndVerifyWindowsAcl, createWindowsPrivateFile, isWindows, verifyWindowsAcl } from './os/windows-acl.mjs';
@@ -57,6 +58,108 @@ function privateStore({ directory, dbPath }) {
   }
 }
 
+/** Seat fields both request forms share. Returns the fork identity, or null. */
+function seatFields(input, { fork: forkArg, clone }) {
+  const { botId, sessionName, launchId, sessionKind, parentSessionId, forkId, cloneId } = input;
+  [botId, sessionName].forEach(identifier);
+  // fork と clone は CLI の指定と本文の欄がそろう時だけ。片方だけは断る。
+  const expectedKind = forkArg ? 'fork' : clone ? 'clone' : undefined;
+  if ((forkArg && clone) || sessionKind !== expectedKind ||
+      (forkArg ? parentSessionId === undefined : parentSessionId !== undefined || forkId !== undefined) ||
+      (clone ? cloneId === undefined : cloneId !== undefined)) throw new TypeError('E_REMOTE_INPUT');
+  [parentSessionId, forkId, cloneId].forEach((value) => value === undefined || identifier(value));
+  // 32 hex か UUID。
+  if (typeof launchId !== 'string' ||
+      !/^([a-f0-9]{32}|[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.test(launchId)) throw new TypeError('E_REMOTE_INPUT');
+  return forkArg ? { parentSessionId, forkId: forkId ?? null } : null;
+}
+
+// 範囲の判定や本文より先に印を付ける。全部保存済みの再送でも、ready は「この clone として保存済み」を意味する。
+function labelClone(db, sessionId, cloneId, projectPath, at) {
+  if (registerCloneSession(db, sessionId, { cloneId, projectPath }, at) !== 'marked') {
+    throw Object.assign(new Error('E_CLONE_SESSION_CONFLICT'), { code: 'E_CLONE_SESSION_CONFLICT' });
+  }
+}
+
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/;
+
+/** Completed turns of a seat whose AI has no line form (docs/architecture/remote-ingest.md). */
+export function ingestRemoteTurns(input, {
+  home = homedir(), now = Date.now(), fork: forkArg = false, clone = false, trigger = triggerLazyL1BestEffort,
+} = {}) {
+  if (!input || typeof input !== 'object') throw new TypeError('E_REMOTE_INPUT');
+  const fork = seatFields(input, { fork: forkArg, clone });
+  const { botId, conversationId, turns, cursor, cloneId } = input;
+  if (input.claudeSessionId !== undefined || input.entries !== undefined || cursor?.claudeSessionId !== undefined ||
+      typeof conversationId !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(conversationId) ||
+      !Array.isArray(turns) || cursor?.conversationId !== conversationId ||
+      !Number.isSafeInteger(cursor.offset) || cursor.offset < 0) throw new TypeError('E_REMOTE_INPUT');
+  let previous = 0;
+  const parsed = turns.map((turn, index) => {
+    const completedAt = turn?.completedAt;
+    const at = completedAt === undefined ? null
+      : typeof completedAt === 'string' && ISO_TIME.test(completedAt) ? Date.parse(completedAt) : NaN;
+    if (!Number.isSafeInteger(turn?.turnNumber) || turn.turnNumber <= previous || Number.isNaN(at) ||
+        typeof turn.user !== 'string' || !turn.user || typeof turn.assistant !== 'string' || !turn.assistant) {
+      throw new TypeError('E_REMOTE_INPUT');
+    }
+    previous = turn.turnNumber;
+    return { number: turn.turnNumber, user: turn.user, assistant: turn.assistant,
+      completedAt: at === null ? null : Math.min(at, now),
+      // Turns without a time are 2 ms apart, so that readers ordering by time keep them and their pairs in order.
+      newAt: at === null ? now - 2 * (turns.length - 1 - index) : Math.min(at, now) };
+  });
+  if (cursor.offset < previous) throw new TypeError('E_REMOTE_INPUT');
+
+  const paths = locations(botId, home);
+  const sessionId = `remote-turns-${digest(JSON.stringify([botId, conversationId]))}`;
+  privateStore(paths);
+  const db = openDb(paths.dbPath);
+  let active = false;
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    active = true;
+    const firstAt = parsed[0]?.newAt ?? now;
+    if (clone) labelClone(db, sessionId, cloneId, paths.projectPath, firstAt);
+    if (parsed.length > 0) {
+      db.prepare(`INSERT INTO sessions (session_id, project_path, created_at, updated_at)
+        VALUES (?, ?, ?, ?) ON CONFLICT(session_id) DO NOTHING`).run(sessionId, paths.projectPath, firstAt, firstAt);
+      if (fork) markForkSession(db, sessionId, fork);
+    }
+    const stored = db.prepare(`SELECT role, text, created_at FROM bodies
+      WHERE session_id = ? AND origin_session_id = ? AND turn_number = ?`);
+    const write = db.prepare(`INSERT INTO bodies
+        (session_id, origin_session_id, turn_number, role, text, token_count, created_at, turn_start)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(session_id, origin_session_id, turn_number, role) DO UPDATE SET
+        text = excluded.text, token_count = excluded.token_count, created_at = excluded.created_at`);
+    const dropSummary = db.prepare('DELETE FROM skeletons WHERE session_id = ? AND origin_session_id = ? AND turn_number = ?');
+    let newest = null;
+    for (const turn of parsed) {
+      const rows = new Map(stored.all(sessionId, sessionId, turn.number).map((row) => [row.role, row]));
+      if (rows.get('user')?.text === turn.user && rows.get('assistant')?.text === turn.assistant) continue;
+      const at = turn.completedAt ?? rows.get('assistant')?.created_at ?? turn.newAt;
+      for (const [role, body, time, start] of [
+        ['user', turn.user, at - 1, TURN_START_PROMPT], ['assistant', turn.assistant, at, null],
+      ]) write.run(sessionId, sessionId, turn.number, role, body, Math.round(body.length / 4), time, start);
+      dropSummary.run(sessionId, sessionId, turn.number); // a summary of the old text is stale
+      newest = Math.max(newest ?? at, at);
+    }
+    if (newest !== null) {
+      db.prepare('UPDATE sessions SET updated_at = MAX(updated_at, ?) WHERE session_id = ?').run(newest, sessionId);
+    }
+    db.exec('COMMIT');
+    active = false;
+    if (needsLazyL1(db, sessionId)) {
+      trigger({ dbPath: paths.dbPath, sessionId, projectPath: paths.projectPath, host: CLAUDE_HOST });
+    }
+    return { ackedCursor: { conversationId, offset: cursor.offset } };
+  } finally {
+    try { if (active) db.exec('ROLLBACK'); }
+    finally { db.close(); }
+  }
+}
+
 function rangeError(code, claudeSessionId, offset) {
   return Object.assign(new Error(code), { code, expectedCursor: { claudeSessionId, offset } });
 }
@@ -66,17 +169,10 @@ export function ingestRemoteTranscript(input, {
   home = homedir(), now = Date.now(), fork: forkArg = false, clone = false, trigger = triggerLazyL1BestEffort,
 } = {}) {
   if (!input || typeof input !== 'object') throw new TypeError('E_REMOTE_INPUT');
-  const { botId, sessionName, launchId, claudeSessionId, entries, cursor, sessionKind, parentSessionId, forkId, cloneId } = input;
-  [botId, sessionName, claudeSessionId].forEach(identifier);
-  // fork と clone は CLI の指定と本文の欄がそろう時だけ。片方だけは断る。
-  const expectedKind = forkArg ? 'fork' : clone ? 'clone' : undefined;
-  if ((forkArg && clone) || sessionKind !== expectedKind ||
-      (forkArg ? parentSessionId === undefined : parentSessionId !== undefined || forkId !== undefined) ||
-      (clone ? cloneId === undefined : cloneId !== undefined)) throw new TypeError('E_REMOTE_INPUT');
-  [parentSessionId, forkId, cloneId].forEach((value) => value === undefined || identifier(value));
-  const fork = forkArg ? { parentSessionId, forkId: forkId ?? null } : null;
-  if (typeof launchId !== 'string' || !/^[a-f0-9]{32}$/i.test(launchId) ||
-      cursor?.claudeSessionId !== claudeSessionId || !Number.isSafeInteger(cursor?.offset) ||
+  const fork = seatFields(input, { fork: forkArg, clone });
+  const { botId, sessionName, launchId, claudeSessionId, entries, cursor, cloneId } = input;
+  identifier(claudeSessionId);
+  if (cursor?.conversationId !== undefined || cursor?.claudeSessionId !== claudeSessionId || !Number.isSafeInteger(cursor?.offset) ||
       cursor.offset < 0 || !Array.isArray(entries)) throw new TypeError('E_REMOTE_INPUT');
   for (const line of entries) {
     if (typeof line !== 'string' || !line.endsWith('\n') || line.slice(0, -1).includes('\n') ||
@@ -101,10 +197,7 @@ export function ingestRemoteTranscript(input, {
     )`);
     db.exec('BEGIN IMMEDIATE');
     active = true;
-    // 範囲の判定より先に印を付ける。全部保存済みの再送でも、ready は「この clone として保存済み」を意味する。
-    if (clone && registerCloneSession(db, sessionId, { cloneId, projectPath: paths.projectPath }, now) !== 'marked') {
-      throw Object.assign(new Error('E_CLONE_SESSION_CONFLICT'), { code: 'E_CLONE_SESSION_CONFLICT' });
-    }
+    if (clone) labelClone(db, sessionId, cloneId, paths.projectPath, now);
     const stored = db.prepare('SELECT source, offset FROM remote_transcripts WHERE claude_session_id = ?').get(claudeSessionId);
     const source = stored ? Buffer.from(stored.source) : Buffer.alloc(0);
     const offset = stored?.offset ?? 0;

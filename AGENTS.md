@@ -10,7 +10,7 @@
 
 ## プロジェクト概要
 
-Remote Claude C7 intake is supplied by `remote-ingest --json` (fork seats:
+Remote Claude C7 intake is supplied by `remote-ingest --json` (Claude lines, or completed turns of the other AIs; fork seats:
 `remote-ingest --fork --json`, seat clones: `remote-ingest --clone --json`, read
 with `detail --clone <id> --bot <botId>`) and
 `remote-handoff-context --bot <id> --json`. The canonical function/data-flow and
