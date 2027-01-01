@@ -1,6 +1,6 @@
 {
   "name": "throughline",
-  "version": "0.29.4",
+  "version": "0.30.0",
   "type": "module",
   "description": "Persistent memory hooks for Claude Code, Codex, Grok, Cursor, and Antigravity CLI",
   "keywords": [

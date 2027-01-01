@@ -10,7 +10,7 @@ import { backfillDetails, buildTurnTuples } from './detail-backfill.mjs';
 import { needsLazyL1, triggerLazyL1BestEffort } from './l1-worker-trigger.mjs';
 import { logHookFailure } from './hook-failure-log.mjs';
 import { CLAUDE_HOST } from './hosts/identity.mjs';
-import { markForkSession } from './session-kind.mjs';
+import { markForkSession, registerCloneSession } from './session-kind.mjs';
 import { applyAndVerifyWindowsAcl, createWindowsPrivateFile, isWindows, verifyWindowsAcl } from './os/windows-acl.mjs';
 import { dataRoot } from './storage-roots.mjs';
 
@@ -31,6 +31,11 @@ function locations(botId, home) {
   const directory = join(dataRoot({ home }), 'remote-transcripts');
   const key = digest(identifier(botId));
   return { directory, dbPath: join(directory, `${key}.sqlite`), projectPath: join(directory, key) };
+}
+
+/** この Bot の保存先と仮想 project。読み手のためのもので、何も作らない。 */
+export function remoteStoreLocation(botId, { home = homedir() } = {}) {
+  return locations(botId, home);
 }
 
 function privateStore({ directory, dbPath }) {
@@ -58,15 +63,17 @@ function rangeError(code, claudeSessionId, offset) {
 
 /** Only the bound native provider may supply completed-prefix lines (C7). */
 export function ingestRemoteTranscript(input, {
-  home = homedir(), now = Date.now(), fork: forkArg = false, trigger = triggerLazyL1BestEffort,
+  home = homedir(), now = Date.now(), fork: forkArg = false, clone = false, trigger = triggerLazyL1BestEffort,
 } = {}) {
   if (!input || typeof input !== 'object') throw new TypeError('E_REMOTE_INPUT');
-  const { botId, sessionName, launchId, claudeSessionId, entries, cursor, sessionKind, parentSessionId, forkId } = input;
+  const { botId, sessionName, launchId, claudeSessionId, entries, cursor, sessionKind, parentSessionId, forkId, cloneId } = input;
   [botId, sessionName, claudeSessionId].forEach(identifier);
-  // fork は CLI の `--fork` と本文の sessionKind:'fork' + parentSessionId がそろう時だけ。片方だけは断る。
-  if (forkArg ? sessionKind !== 'fork' || parentSessionId === undefined
-    : sessionKind !== undefined || parentSessionId !== undefined || forkId !== undefined) throw new TypeError('E_REMOTE_INPUT');
-  [parentSessionId, forkId].forEach((value) => value === undefined || identifier(value));
+  // fork と clone は CLI の指定と本文の欄がそろう時だけ。片方だけは断る。
+  const expectedKind = forkArg ? 'fork' : clone ? 'clone' : undefined;
+  if ((forkArg && clone) || sessionKind !== expectedKind ||
+      (forkArg ? parentSessionId === undefined : parentSessionId !== undefined || forkId !== undefined) ||
+      (clone ? cloneId === undefined : cloneId !== undefined)) throw new TypeError('E_REMOTE_INPUT');
+  [parentSessionId, forkId, cloneId].forEach((value) => value === undefined || identifier(value));
   const fork = forkArg ? { parentSessionId, forkId: forkId ?? null } : null;
   if (typeof launchId !== 'string' || !/^[a-f0-9]{32}$/i.test(launchId) ||
       cursor?.claudeSessionId !== claudeSessionId || !Number.isSafeInteger(cursor?.offset) ||
@@ -83,6 +90,7 @@ export function ingestRemoteTranscript(input, {
   const start = cursor.offset - incoming.length;
   if (start < 0) throw new TypeError('E_REMOTE_INPUT');
   const paths = locations(botId, home);
+  const sessionId = `remote-claude-${digest(JSON.stringify([botId, claudeSessionId]))}`;
   privateStore(paths);
   const db = openDb(paths.dbPath);
   let active = false;
@@ -93,6 +101,10 @@ export function ingestRemoteTranscript(input, {
     )`);
     db.exec('BEGIN IMMEDIATE');
     active = true;
+    // 範囲の判定より先に印を付ける。全部保存済みの再送でも、ready は「この clone として保存済み」を意味する。
+    if (clone && registerCloneSession(db, sessionId, { cloneId, projectPath: paths.projectPath }, now) !== 'marked') {
+      throw Object.assign(new Error('E_CLONE_SESSION_CONFLICT'), { code: 'E_CLONE_SESSION_CONFLICT' });
+    }
     const stored = db.prepare('SELECT source, offset FROM remote_transcripts WHERE claude_session_id = ?').get(claudeSessionId);
     const source = stored ? Buffer.from(stored.source) : Buffer.alloc(0);
     const offset = stored?.offset ?? 0;
@@ -106,7 +118,6 @@ export function ingestRemoteTranscript(input, {
     if (cursor.offset > offset) {
       const combined = Buffer.concat([source, incoming.subarray(overlap)]);
       const groups = groupTranscriptTurns(parseTranscript(combined.toString('utf8')));
-      const sessionId = `remote-claude-${digest(JSON.stringify([botId, claudeSessionId]))}`;
       db.prepare(`INSERT INTO sessions (session_id, project_path, created_at, updated_at)
         VALUES (?, ?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET updated_at = excluded.updated_at`)
         .run(sessionId, paths.projectPath, now, now);

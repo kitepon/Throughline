@@ -179,7 +179,9 @@ test('Claude hooks file a clone under the seat project without baton, receipt, s
 
   const plain = box.run(['detail', '00:00-23:59'], { env: box.env, cwd: box.project });
   assert.doesNotMatch(plain.stdout, /CLONE request/);
-  for (const args of [['--clone', 'c1'], ['--clone', 'c1', '2026-12-01T00:00-23:59'], ['2026-12-01T00:00-23:59', '--clone', 'c1', '--project', box.project]]) {
+  for (const args of [['--clone', 'c1'], ['--clone', 'c1', '2026-12-01T00:00-23:59'], ['2026-12-01T00:00-23:59', '--clone', 'c1', '--project', box.project],
+    // 区切りが起動元と違う path でも同じ project (Windows は `/`、他は末尾の `/`)。
+    ['--clone', 'c1', '--project', process.platform === 'win32' ? box.project.replaceAll('\\', '/') : `${box.project}/`]]) {
     const found = box.run(['detail', ...args], { env: { ...box.cloneEnv, TZ: 'UTC' } });
     assert.equal(found.status, 0, found.stderr);
     assert.match(found.stdout, /CLONE answer/, args.join(' '));

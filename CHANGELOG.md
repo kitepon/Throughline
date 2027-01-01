@@ -10,6 +10,13 @@ shipped to npm but were not individually tagged on GitHub.
 
 ## [Unreleased]
 
+## [0.30.0] - 2027-01-02
+
+### Added
+
+- `remote-ingest --clone --json` stores the conversation of a seat clone on a remote terminal in the member's own remote store, labelled as a clone and kept out of remote handoff memory. A session already stored as main, as a fork or under another clone ID is refused with `E_CLONE_SESSION_CONFLICT`.
+- `detail --clone <id> [time] --bot <botId>` reads that record without creating or migrating a store.
+
 ## [0.29.4] - 2027-01-02
 
 ### Fixed
@@ -3208,7 +3215,8 @@ two attempts, instrument first instead of patching again.
 
 ---
 
-[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.29.4...HEAD
+[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.30.0...HEAD
+[0.30.0]: https://github.com/kitepon/Throughline/compare/v0.29.4...v0.30.0
 [0.29.4]: https://github.com/kitepon/Throughline/compare/v0.29.3...v0.29.4
 [0.29.3]: https://github.com/kitepon/Throughline/compare/v0.29.2...v0.29.3
 [0.29.2]: https://github.com/kitepon/Throughline/compare/v0.29.1...v0.29.2
