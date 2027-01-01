@@ -78,6 +78,41 @@ remoteControlWantedは明示off/onを先に守り、次にreadClaudeTerminalRemo
 
 Claude record/forwardのtemp writerは、未公開temp→write/rename→finallyで自分のtempだけを削除する。確定済みrecordと未配送inputは保持する。診断JSONLは[有限ログ契約](current-lifecycle.md#診断ログと更新生成物の保持回収)の共通writerへ接続し、workerのappend fdログは24h回収/重複起動防止recordと同じ寿命を持つ。
 
+### Claude: 引き継ぎ記録の状態
+
+```mermaid
+stateDiagram-v2
+  [*] --> requested: 自動圧縮を止めた
+  requested --> [*]: 道具なしのStop / 手動の圧縮 / Aiterm席
+  requested --> stopped: 最初の道具がclaimを取った
+  stopped --> launching: 認証あり又は対象外
+  stopped --> failed: 認証の失敗 / worker起動失敗
+  stopped --> unknown: worker起動の結果不明
+  launching --> launched: 後継を起動した
+  launching --> failed: 起動の拒否
+  launching --> unknown: 起動の結果不明
+  launched --> sent: 後継の受領と継続を確認
+  launched --> failed: 受領前の終了 / 後継のAPIエラー
+  launched --> unknown: 期限までに確認できない
+  unknown --> sent: Windowsで遅れた受領
+  failed --> requested: 認証の失敗だけ。次の自動圧縮で認証を確認でき、新しいhandoff IDになる
+  failed --> [*]: Aiterm席の取り下げ
+```
+
+### Claude: 認証の確認のデータの流れ
+
+```mermaid
+flowchart LR
+  Worker[worker: 後継の起動前] --> Check[claudeSignInError]
+  Compact[PreCompact auto: 認証の失敗の記録] --> Check
+  Check -->|project_path / successorEnv / 10秒| Cli[claude auth status --json]
+  Cli -->|loggedInだけを読む| Check
+  Check -->|workerへ: 固定の理由| Record[(私有record: failed / error_code)]
+  Check -->|PreCompactへ: 認証あり| Withdraw[recordとclaimを削除] --> New[(新しいrecord: requested)]
+  Check -->|PreCompactへ: それ以外| Keep[recordを変えず圧縮を通す]
+  Record -->|workerを待った呼び出しだけ| Notice[失敗の表示]
+```
+
 ## Claude: 旧会話入力の配送と結果不明
 
 ```mermaid
