@@ -398,12 +398,13 @@ Usage:
                               Read the latest session id for exactly one project
   throughline remote-ingest [--fork | --clone] --json
                               Read original completed remote Claude JSONL lines
-                              and a byte cursor from stdin; durably ACK the cursor
+                              and a byte cursor, or completed turns of another AI,
+                              from stdin; durably ACK the cursor
                               (--fork: read-only fork seat, --clone: seat clone;
                               both kept out of handoff)
   throughline turn-ingest --json
                               Store completed turns of a host without hooks
-                              (gemini-web) from stdin
+                              (gemini-web, opencode) from stdin
   throughline remote-handoff-context --bot <botId> --json
                               Read this remote Bot's recent short-term memory
                               with silent disclosure and the existing context budget

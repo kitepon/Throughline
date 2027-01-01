@@ -4,7 +4,10 @@ import { DB_PATH, openDb } from './db.mjs';
 import { needsLazyL1, triggerLazyL1BestEffort } from './l1-worker-trigger.mjs';
 import { sameProjectPath } from './project-path.mjs';
 import { TURN_START_PROMPT } from './turn-start.mjs';
-import { GEMINI_WEB_HOST, GEMINI_WEB_SESSION_PREFIX } from './hosts/identity.mjs';
+import { GEMINI_WEB_HOST, GEMINI_WEB_SESSION_PREFIX, OPENCODE_HOST, OPENCODE_SESSION_PREFIX } from './hosts/identity.mjs';
+import { cloneIdentityFromEnv, markForkSessionFromEnv, registerCloneSession, resolveCloneIdentity } from './session-kind.mjs';
+
+const SOURCES = { [GEMINI_WEB_HOST]: GEMINI_WEB_SESSION_PREFIX, [OPENCODE_HOST]: OPENCODE_SESSION_PREFIX };
 
 export const TURN_INGEST_SCHEMA = 'throughline.turn_ingest.v1';
 
@@ -16,7 +19,7 @@ const text = (value) => typeof value === 'string' && value.trim().length > 0;
 
 function parseRequest(input, now) {
   const { schema, source, projectPath, threadId, turns } = input ?? {};
-  if (schema !== TURN_INGEST_SCHEMA || source !== 'gemini-web' ||
+  if (schema !== TURN_INGEST_SCHEMA || !Object.hasOwn(SOURCES, source ?? '') ||
       typeof projectPath !== 'string' || !isAbsolute(projectPath) ||
       !text(threadId) || threadId.length > 256 || /\p{Cc}/u.test(threadId) ||
       !Array.isArray(turns) || turns.length === 0) throw fail('E_TURN_INPUT');
@@ -29,21 +32,29 @@ function parseRequest(input, now) {
     previous = turn.turnNumber;
     return { number: turn.turnNumber, user: turn.user, assistant: turn.assistant, at: Math.min(at, now) };
   });
-  return { projectPath, sessionId: `${GEMINI_WEB_SESSION_PREFIX}${threadId}`, turns: parsed };
+  return { host: source, projectPath, sessionId: `${SOURCES[source]}${threadId}`, turns: parsed };
 }
 
 /** Store completed turns of a hook-less host, all or nothing (docs/architecture/turn-ingest.md). */
-export function ingestTurns(input, { dbPath, now = Date.now(), trigger = triggerLazyL1BestEffort } = {}) {
-  const { projectPath, sessionId, turns } = parseRequest(input, now);
+export function ingestTurns(input, { dbPath, now = Date.now(), trigger = triggerLazyL1BestEffort, env = process.env } = {}) {
+  const { host, projectPath, sessionId, turns } = parseRequest(input, now);
+  cloneIdentityFromEnv(env); // an incomplete marker fails before the DB is opened
   const db = openDb(dbPath);
   let active = false;
   try {
     db.exec('BEGIN IMMEDIATE');
     active = true;
-    db.prepare(`INSERT INTO sessions (session_id, project_path, created_at, updated_at)
-      VALUES (?, ?, ?, ?) ON CONFLICT(session_id) DO NOTHING`).run(sessionId, projectPath, turns[0].at, turns[0].at);
-    const session = db.prepare('SELECT project_path FROM sessions WHERE session_id = ?').get(sessionId);
-    if (!sameProjectPath(session.project_path, projectPath)) throw fail('E_TURN_PROJECT');
+    // Labels come before any body. A clone is stored under its seat's project, not the request's workspace.
+    const clone = resolveCloneIdentity(db, sessionId, env);
+    if (clone) {
+      if (registerCloneSession(db, sessionId, clone, turns[0].at) !== 'marked') throw fail('E_CLONE_SESSION_CONFLICT');
+    } else {
+      markForkSessionFromEnv(db, sessionId, projectPath, env, turns[0].at);
+      db.prepare(`INSERT INTO sessions (session_id, project_path, created_at, updated_at)
+        VALUES (?, ?, ?, ?) ON CONFLICT(session_id) DO NOTHING`).run(sessionId, projectPath, turns[0].at, turns[0].at);
+      const session = db.prepare('SELECT project_path FROM sessions WHERE session_id = ?').get(sessionId);
+      if (!sameProjectPath(session.project_path, projectPath)) throw fail('E_TURN_PROJECT');
+    }
     const stored = db.prepare(`SELECT text FROM bodies
       WHERE session_id = ? AND origin_session_id = ? AND turn_number = ? AND role = ?`);
     const insert = db.prepare(`INSERT INTO bodies
@@ -65,7 +76,7 @@ export function ingestTurns(input, { dbPath, now = Date.now(), trigger = trigger
     active = false;
     // 要約は待たない。ACK を返してから別の process が進める（ADR 0084）。
     if (needsLazyL1(db, sessionId)) {
-      trigger({ dbPath: dbPath ?? DB_PATH, sessionId, projectPath, host: GEMINI_WEB_HOST });
+      trigger({ dbPath: dbPath ?? DB_PATH, sessionId, projectPath: clone?.projectPath ?? projectPath, host });
     }
     return { sessionId, ackedTurnNumber: turns.at(-1).number };
   } finally {

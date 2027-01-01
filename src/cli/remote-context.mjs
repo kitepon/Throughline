@@ -1,5 +1,5 @@
 import { HANDOFF_CONTEXT_SCHEMA } from './handoff-context.mjs';
-import { ingestRemoteTranscript, readRemoteHandoffContext, REMOTE_INGEST_SCHEMA } from '../remote-ingest.mjs';
+import { ingestRemoteTranscript, ingestRemoteTurns, readRemoteHandoffContext, REMOTE_INGEST_SCHEMA } from '../remote-ingest.mjs';
 
 export async function run(command, argv, { stdin = process.stdin, stdout = process.stdout, stderr = process.stderr } = {}) {
   const ingest = command === 'remote-ingest';
@@ -16,7 +16,9 @@ export async function run(command, argv, { stdin = process.stdin, stdout = proce
       let input;
       try { input = JSON.parse(body); }
       catch { throw new TypeError('E_REMOTE_INPUT'); }
-      const result = ingestRemoteTranscript(input, { fork, clone });
+      // The turns form of the other AIs, or Claude's original lines. A body with both is refused.
+      const turnsForm = input?.turns !== undefined || input?.conversationId !== undefined;
+      const result = (turnsForm ? ingestRemoteTurns : ingestRemoteTranscript)(input, { fork, clone });
       stdout.write(`${JSON.stringify({ schema, status: 'ready', ...result })}\n`);
     } else {
       if (argv.length !== 3 || argv[0] !== '--bot' || argv[2] !== '--json') throw new TypeError('E_REMOTE_INPUT');

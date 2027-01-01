@@ -10,6 +10,14 @@ shipped to npm but were not individually tagged on GitHub.
 
 ## [Unreleased]
 
+## [0.31.0] - 2027-01-02
+
+### Added
+
+- `turn-ingest` takes `source: "opencode"`, stored as `opencode:<threadId>`. It reads the launcher marker, so the turns of a clone or a fork stay out of the main seat's memory.
+- `remote-ingest` takes completed turns (`conversationId`, `turns`, `cursor`) from remote terminal seats of the other AIs, with the same `--fork` / `--clone` forms. A changed text replaces the stored one. `launchId` may also be a UUID.
+- L1 summaries of `opencode` sessions are written by `opencode run` on the seat's own fuel, with every tool denied, and its session is deleted afterwards (ADR 0090).
+
 ## [0.30.0] - 2027-01-02
 
 ### Added
@@ -3215,7 +3223,8 @@ two attempts, instrument first instead of patching again.
 
 ---
 
-[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.30.0...HEAD
+[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.31.0...HEAD
+[0.31.0]: https://github.com/kitepon/Throughline/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/kitepon/Throughline/compare/v0.29.4...v0.30.0
 [0.29.4]: https://github.com/kitepon/Throughline/compare/v0.29.3...v0.29.4
 [0.29.3]: https://github.com/kitepon/Throughline/compare/v0.29.2...v0.29.3

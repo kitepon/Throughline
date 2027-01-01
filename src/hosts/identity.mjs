@@ -16,6 +16,7 @@ export const GROK_HOST = 'grok';
 export const CURSOR_HOST = 'cursor';
 export const ANTIGRAVITY_HOST = 'antigravity';
 export const GEMINI_WEB_HOST = 'gemini-web';
+export const OPENCODE_HOST = 'opencode';
 
 export const CODEX_SESSION_PREFIX = 'codex:';
 export const GROK_SESSION_PREFIX = 'grok:';
@@ -23,6 +24,7 @@ export const CURSOR_SESSION_PREFIX = 'cursor:';
 export const ANTIGRAVITY_SESSION_PREFIX = 'antigravity:';
 // no hooks and no adapter: written only by turn-ingest
 export const GEMINI_WEB_SESSION_PREFIX = 'gemini-web:';
+export const OPENCODE_SESSION_PREFIX = 'opencode:';
 
 /**
  * Claude session は prefix を持たない。auto handoff の前任検索 (Claude 専用) は
@@ -34,6 +36,7 @@ export const NON_CLAUDE_SESSION_PREFIXES = Object.freeze([
   CURSOR_SESSION_PREFIX,
   ANTIGRAVITY_SESSION_PREFIX,
   GEMINI_WEB_SESSION_PREFIX,
+  OPENCODE_SESSION_PREFIX,
 ]);
 
 /**
@@ -61,7 +64,7 @@ export function isAntigravitySessionId(sessionId) {
 /**
  * session_id から hook host を返す。prefix なしは Claude。
  * @param {string} sessionId
- * @returns {'claude'|'codex'|'grok'|'cursor'|'antigravity'|'gemini-web'}
+ * @returns {'claude'|'codex'|'grok'|'cursor'|'antigravity'|'gemini-web'|'opencode'}
  */
 export function hostOfSessionId(sessionId) {
   if (isCodexSessionId(sessionId)) return CODEX_HOST;
@@ -69,6 +72,7 @@ export function hostOfSessionId(sessionId) {
   if (isCursorSessionId(sessionId)) return CURSOR_HOST;
   if (isAntigravitySessionId(sessionId)) return ANTIGRAVITY_HOST;
   if (sessionId?.startsWith?.(GEMINI_WEB_SESSION_PREFIX)) return GEMINI_WEB_HOST;
+  if (sessionId?.startsWith?.(OPENCODE_SESSION_PREFIX)) return OPENCODE_HOST;
   return CLAUDE_HOST;
 }
 
