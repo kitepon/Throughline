@@ -10,6 +10,11 @@ shipped to npm but were not individually tagged on GitHub.
 
 ## [Unreleased]
 
+### Fixed
+
+- Claude auto-handoff: a handoff that failed because the terminal `claude` was signed out (`handoff_authentication_required`, `handoff_authentication_check_failed`) is started again at the next automatic compaction once `claude auth status` reports a sign-in. Until then the record is kept and compaction passes, with one check per compaction and none on tool calls (ADR 0067, amended).
+- Claude auto-handoff: a failed handoff without a successor is reported once. Later tool calls of that conversation pass without the notice.
+
 ## [0.29.3] - 2026-12-31
 
 ### Fixed
