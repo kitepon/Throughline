@@ -20,6 +20,9 @@
 flowchart TD
   Compact[PreCompact auto / payload] --> Check[config / host / subagent / Aiterm席 / projectと元のRC登録を照合]
   Check -->|対象外 / 確定した前回起動失敗| Continue[圧縮又は元の道具を通す]
+  Check -->|前回が認証の失敗| Recheck{CLI認証を1回だけ再確認}
+  Recheck -->|認証あり: 記録とclaimを取り下げ| Request
+  Recheck -->|未認証又は照会失敗: 記録を保持| Continue
   Check --> Request[requestedを私有recordへ保存 / 圧縮をexit2で止める]
   Request -->|道具なしでStop| Withdraw[requestedだけ削除 / 後継を作らない]
   Request --> Tool[PreToolUse / claimを排他的作成]
@@ -44,7 +47,7 @@ flowchart TD
   Sent --> Deny[元の道具をdeny / continue false]
   Launched -->|起動済みか受領したか不明| Unknown[unknown / 後継・入力を増やさない]
   Unknown --> Deny
-  Stopped -->|後継も受領も無い失敗が確定| Failed[failed / 原本保持 / 自動再試行なし]
+  Stopped -->|後継も受領も無い失敗が確定| Failed[failed / 原本保持 / 失敗の表示は1回 / 道具では再試行なし]
   Failed --> Continue
   Context -.-> Host[hostがモデルへ反映 / 業務完了 / 画面表示は別]
   Sent --> Desktop[明示有効時だけ後継StopでDesktop移動を要求]
@@ -55,7 +58,7 @@ recordは製品所有の `claude-auto-handoff` 私有file。acceptedは後継hoo
 
 `sent`は後継の最初の入力を受領した意味。acceptedはmerge後、backfill/文脈生成/adapter出力より前に書かれるため、注入完了・業務完了・画面反映とは別の意味を持つ。途中turnのDB確定は後継の最初の入力で行う。起動失敗で元会話が続く時に途中本文を先に凍結しない。
 
-Linuxでremote必須の引継ぎは、後継を立てる前に同じcwdとsuccessorEnvで公開 `claude auth status --json` を最大10秒で照会する。loggedIn=falseはhandoff_authentication_required、照会失敗・不正JSONはhandoff_authentication_check_failedとしてfailedを保存し、後継も受領も作らず元の道具と会話を継続する。認証情報は保存も出力もしない。remote必須の起動が明示拒否され後継IDも受領も無い時は、remote無しで再起動せずhandoff_remote_control_unavailableを保存して元を継続する。結果不明の再送禁止とmacOSの再試行契約は共通。
+Linuxでremote必須の引継ぎは、後継を立てる前に同じcwdとsuccessorEnvで公開 `claude auth status --json` を最大10秒で照会する。loggedIn=falseはhandoff_authentication_required、照会失敗・不正JSONはhandoff_authentication_check_failedとしてfailedを保存し、後継も受領も作らず元の道具と会話を継続する。認証情報は保存も出力もしない。remote必須の起動が明示拒否され後継IDも受領も無い時は、remote無しで再起動せずhandoff_remote_control_unavailableを保存して元を継続する。認証の失敗（この2つの理由）だけは利用者がサインインで直せるので、次の自動圧縮（PreCompact auto）が同じ照会を1回だけ行う。認証があれば記録とclaimを取り下げ、記録の無い会話として新しいhandoff IDで引き継ぐ。無ければ記録を保ち圧縮を通す。道具（PreToolUse）では照会も再試行もしない。失敗の表示は、workerを待った呼び出しが1回だけ返し、以後の道具には何も返さない。結果不明の再送禁止とmacOSの再試行契約は共通。
 
 Unix remote必須の受領後は、同じ後継のtranscript末尾を最大1MiB読み、isApiErrorMessageを実モデル進捗に数えない。認証APIエラーはhandoff_successor_authentication_failed、その他はhandoff_successor_api_failedとして後継と受領を保持しfailedを記録する。実モデルのassistant応答とremote接続URLの両方を観測した時だけsent、期限内に揃わなければunknown/handoff_successor_readiness_unconfirmed。受領済みで起動応答が不明な場合もunknownとなり、sentへ抜けない。後継がある失敗・unknownでは元の仕事を同時に走らせず、hookへ継続を観測できないと返す。後継なしのfailedだけ元を解放する。
 
@@ -74,6 +77,41 @@ remoteControlWantedは明示off/onを先に守り、次にreadClaudeTerminalRemo
 | [Claude config](../../src/claude-auto-handoff-config.mjs):readClaudeAutoHandoffConfig/writeClaudeAutoHandoffConfig/claudeAutoHandoffEnabledFor | 未存在はdisabled、schemaと絶対projectを検証、private temp→renameで書換 | Codex configとは別schema/file。temp書込/rename失敗時もfinallyで自分のtempを削除する |
 
 Claude record/forwardのtemp writerは、未公開temp→write/rename→finallyで自分のtempだけを削除する。確定済みrecordと未配送inputは保持する。診断JSONLは[有限ログ契約](current-lifecycle.md#診断ログと更新生成物の保持回収)の共通writerへ接続し、workerのappend fdログは24h回収/重複起動防止recordと同じ寿命を持つ。
+
+## Claude: 引き継ぎ記録の状態
+
+```mermaid
+stateDiagram-v2
+  [*] --> requested: 自動圧縮を止めた
+  requested --> [*]: 道具なしのStop / 手動の圧縮 / Aiterm席
+  requested --> stopped: 最初の道具がclaimを取った
+  stopped --> launching: 認証あり又は対象外
+  stopped --> failed: 認証の失敗 / worker起動失敗
+  stopped --> unknown: worker起動の結果不明
+  launching --> launched: 後継を起動した
+  launching --> failed: 起動の拒否
+  launching --> unknown: 起動の結果不明
+  launched --> sent: 後継の受領と継続を確認
+  launched --> failed: 受領前の終了 / 後継のAPIエラー
+  launched --> unknown: 期限までに確認できない
+  unknown --> sent: Windowsで遅れた受領
+  failed --> requested: 認証の失敗だけ。次の自動圧縮で認証を確認でき、新しいhandoff IDになる
+  failed --> [*]: Aiterm席の取り下げ
+```
+
+## Claude: 認証の確認のデータの流れ
+
+```mermaid
+flowchart LR
+  Worker[worker: 後継の起動前] --> Check[claudeSignInError]
+  Compact[PreCompact auto: 認証の失敗の記録] --> Check
+  Check -->|project_path / successorEnv / 10秒| Cli[claude auth status --json]
+  Cli -->|loggedInだけを読む| Check
+  Check -->|workerへ: 固定の理由| Record[(私有record: failed / error_code)]
+  Check -->|PreCompactへ: 認証あり| Withdraw[recordとclaimを削除] --> New[(新しいrecord: requested)]
+  Check -->|PreCompactへ: それ以外| Keep[recordを変えず圧縮を通す]
+  Record -->|workerを待った呼び出しだけ| Notice[失敗の表示]
+```
 
 ## Claude: 旧会話入力の配送と結果不明
 
