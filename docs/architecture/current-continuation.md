@@ -78,7 +78,7 @@ remoteControlWantedは明示off/onを先に守り、次にreadClaudeTerminalRemo
 
 Claude record/forwardのtemp writerは、未公開temp→write/rename→finallyで自分のtempだけを削除する。確定済みrecordと未配送inputは保持する。診断JSONLは[有限ログ契約](current-lifecycle.md#診断ログと更新生成物の保持回収)の共通writerへ接続し、workerのappend fdログは24h回収/重複起動防止recordと同じ寿命を持つ。
 
-### Claude: 引き継ぎ記録の状態
+## Claude: 引き継ぎ記録の状態
 
 ```mermaid
 stateDiagram-v2
@@ -99,7 +99,7 @@ stateDiagram-v2
   failed --> [*]: Aiterm席の取り下げ
 ```
 
-### Claude: 認証の確認のデータの流れ
+## Claude: 認証の確認のデータの流れ
 
 ```mermaid
 flowchart LR
