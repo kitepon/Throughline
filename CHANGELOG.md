@@ -10,6 +10,8 @@ shipped to npm but were not individually tagged on GitHub.
 
 ## [Unreleased]
 
+## [0.29.4] - 2027-01-02
+
 ### Fixed
 
 - Claude auto-handoff: a handoff that failed because the terminal `claude` was signed out (`handoff_authentication_required`, `handoff_authentication_check_failed`) is started again at the next automatic compaction once `claude auth status` reports a sign-in. Until then the record is kept and compaction passes, with one check per compaction and none on tool calls (ADR 0067, amended).
@@ -3206,7 +3208,8 @@ two attempts, instrument first instead of patching again.
 
 ---
 
-[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.29.3...HEAD
+[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.29.4...HEAD
+[0.29.4]: https://github.com/kitepon/Throughline/compare/v0.29.3...v0.29.4
 [0.29.3]: https://github.com/kitepon/Throughline/compare/v0.29.2...v0.29.3
 [0.29.2]: https://github.com/kitepon/Throughline/compare/v0.29.1...v0.29.2
 [0.29.1]: https://github.com/kitepon/Throughline/compare/v0.29.0...v0.29.1
