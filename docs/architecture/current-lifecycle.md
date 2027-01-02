@@ -210,7 +210,7 @@ flowchart TD
 | 実file/関数 | caller・責任/状態/返却 | 保持/失敗/cleanup |
 | --- | --- | --- |
 | [app-dirs](../../src/os/app-dirs.mjs):windowsLocalAppData/xdgConfigHome/xdgStateHome | [storage-roots](../../src/storage-roots.mjs)だけが呼ぶ。`THROUGHLINE_HOME`未指定時の保存先基底（[ADR 0073](../adr/0073-storage-location-and-export-contract.md)） | path生成だけ、fileは開かない |
-| storage-roots:dataRoot/appStateRoot/appConfigRoot/storageLocations と [cli/storage](../../src/cli/storage.mjs):run/exportStorage | 全保存先のpath決定。`storage locate`/`storage export`の公開口 | locateは読まず作らない。exportは空でない先・source内の先を拒否し何も書かない。SQLiteは`VACUUM INTO`、他は1回のopenで複写。失敗時の途中dirは呼び手が消す |
+| storage-roots:dataRoot/appStateRoot/appConfigRoot/storageLocations と [cli/storage](../../src/cli/storage.mjs):run/exportStorage | 全保存先のpath決定。`storage locate`/`storage export`の公開口（`storage prune` は[別図](storage-prune.md)） | locateは読まず作らない。exportは空でない先・source内の先を拒否し何も書かない。SQLiteは`VACUUM INTO`、他は1回のopenで複写。失敗時の途中dirは呼び手が消す |
 | [windows-acl](../../src/os/windows-acl.mjs):isWindows/applyAndVerifyWindowsAcl/verifyWindowsAcl/createWindowsPrivateFile/runWindowsAclBatch | receipt/runtime private writer→platform判定/PowerShell ACL適用と読戻し/新規公開 | prepared tempへACLを検証してhardlink、EEXISTはfalse、finallyでtemp削除。runtime-error-storeは、間に並行の境界が無い操作だけを1回のPowerShellにまとめる（ADR 0087）。まとめた中の1件の失敗は全体の失敗。適用の Set-Acl の非終了エラーでは落とさず、直後に読み直した ACL で合否を決める。15秒guard |
 | vscode-task:detectVsCode/detectIndent/hasMonitorTask/resolveThroughlineBin/buildSetupNotice/shouldRecommendGitignore | ensureMonitorTaskFile→環境/JSON/配布bin存在/案内/ignore推奨を計算 | bin解決失敗null、利用者JSONC/設定保持、案内文生成だけでhostを再読込しない。ignore照会はfileを読むが書き換えない |
 | cli/install:resolveThroughlineOnPath | installの案内→PATH/PATHEXTの最初に存在するPATH項目を返す | 存在照会であり実行/版/実体の同一性は保証しない |

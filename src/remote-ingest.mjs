@@ -12,6 +12,7 @@ import { logHookFailure } from './hook-failure-log.mjs';
 import { TURN_START_PROMPT } from './turn-start.mjs';
 import { CLAUDE_HOST } from './hosts/identity.mjs';
 import { markForkSession, registerCloneSession } from './session-kind.mjs';
+import { isPruned, writeFloor } from './storage-prune-watermark.mjs';
 import { applyAndVerifyWindowsAcl, createWindowsPrivateFile, isWindows, verifyWindowsAcl } from './os/windows-acl.mjs';
 import { dataRoot } from './storage-roots.mjs';
 
@@ -121,7 +122,11 @@ export function ingestRemoteTurns(input, {
     active = true;
     const firstAt = parsed[0]?.newAt ?? now;
     if (clone) labelClone(db, sessionId, cloneId, paths.projectPath, firstAt);
-    if (parsed.length > 0) {
+    const floor = writeFloor(db, sessionId);
+    const known = db.prepare('SELECT 1 FROM sessions WHERE session_id = ?').get(sessionId);
+    // Turns behind the prune watermark are acknowledged without being stored.
+    const writable = parsed.filter((turn) => !isPruned(floor, turn.completedAt));
+    if (writable.length > 0 || (known && parsed.length > 0)) {
       db.prepare(`INSERT INTO sessions (session_id, project_path, created_at, updated_at)
         VALUES (?, ?, ?, ?) ON CONFLICT(session_id) DO NOTHING`).run(sessionId, paths.projectPath, firstAt, firstAt);
       if (fork) markForkSession(db, sessionId, fork);
@@ -135,7 +140,7 @@ export function ingestRemoteTurns(input, {
         text = excluded.text, token_count = excluded.token_count, created_at = excluded.created_at`);
     const dropSummary = db.prepare('DELETE FROM skeletons WHERE session_id = ? AND origin_session_id = ? AND turn_number = ?');
     let newest = null;
-    for (const turn of parsed) {
+    for (const turn of writable) {
       const rows = new Map(stored.all(sessionId, sessionId, turn.number).map((row) => [row.role, row]));
       if (rows.get('user')?.text === turn.user && rows.get('assistant')?.text === turn.assistant) continue;
       const at = turn.completedAt ?? rows.get('assistant')?.created_at ?? turn.newAt;
@@ -162,6 +167,11 @@ export function ingestRemoteTurns(input, {
 
 function rangeError(code, claudeSessionId, offset) {
   return Object.assign(new Error(code), { code, expectedCursor: { claudeSessionId, offset } });
+}
+
+function newestEntryTime(source) {
+  return parseJsonlEntries(source.toString('utf8'))
+    .reduce((newest, entry) => Math.max(newest, Date.parse(entry?.timestamp) || 0), 0);
 }
 
 /** Only the bound native provider may supply completed-prefix lines (C7). */
@@ -210,11 +220,22 @@ export function ingestRemoteTranscript(input, {
     let captured = null;
     if (cursor.offset > offset) {
       const combined = Buffer.concat([source, incoming.subarray(overlap)]);
-      const groups = groupTranscriptTurns(parseTranscript(combined.toString('utf8')));
-      db.prepare(`INSERT INTO sessions (session_id, project_path, created_at, updated_at)
-        VALUES (?, ?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET updated_at = excluded.updated_at`)
-        .run(sessionId, paths.projectPath, now, now);
-      if (fork) markForkSession(db, sessionId, fork);
+      const allGroups = groupTranscriptTurns(parseTranscript(combined.toString('utf8')));
+      // labelClone above may already have made the row; only a row made here is withheld.
+      const known = db.prepare('SELECT 1 FROM sessions WHERE session_id = ?').get(sessionId);
+      const floor = writeFloor(db, sessionId);
+      const groups = allGroups.filter((group) =>
+        !isPruned(floor, group.representative.timestamp ?? group.user.timestamp));
+      // A replay that stores nothing must not make a finished session look recent again.
+      const deadOnly = floor !== null && groups.length === 0;
+      const updatedAt = deadOnly ? Math.min(now, newestEntryTime(incoming)) : now;
+      const recency = deadOnly ? 'MAX(sessions.updated_at, excluded.updated_at)' : 'excluded.updated_at';
+      if (!deadOnly || known) {
+        db.prepare(`INSERT INTO sessions (session_id, project_path, created_at, updated_at)
+          VALUES (?, ?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET updated_at = ${recency}`)
+          .run(sessionId, paths.projectPath, updatedAt, updatedAt);
+        if (fork) markForkSession(db, sessionId, fork);
+      }
       const insert = db.prepare(`INSERT INTO bodies
         (session_id, origin_session_id, turn_number, role, text, token_count, created_at, turn_start)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -234,10 +255,17 @@ export function ingestRemoteTranscript(input, {
           session_name = excluded.session_name, launch_id = excluded.launch_id,
           source = excluded.source, offset = excluded.offset`)
         .run(claudeSessionId, sessionName, launchId, combined, cursor.offset);
+      // Lets `storage prune` map a stored source to its session without reading the BLOB (ADR 0091).
+      db.exec(`CREATE TABLE IF NOT EXISTS remote_transcript_meta (
+        claude_session_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, updated_at INTEGER NOT NULL)`);
+      db.prepare(`INSERT INTO remote_transcript_meta (claude_session_id, session_id, updated_at) VALUES (?, ?, ?)
+        ON CONFLICT(claude_session_id) DO UPDATE SET session_id = excluded.session_id, updated_at = excluded.updated_at`)
+        .run(claudeSessionId, sessionId, updatedAt);
       captured = { sessionId, combined, groups };
     }
     db.exec('COMMIT');
     active = false;
+    if (captured?.groups.length === 0) captured = null;
     if (captured) {
       // L2 は確定済み。L3 の失敗は記録して、ACK は返す。
       try {

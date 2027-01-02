@@ -3,6 +3,7 @@
  * host adapter から直接呼ぶので、transcript-reader だけに依存する（turn-backfill は hosts/index を読み、循環する）。
  */
 import { extractDetailBlocks, sliceLogicalTurnEntrySpans } from './transcript-reader.mjs';
+import { isPruned, writeFloor } from './storage-prune-watermark.mjs';
 
 /**
  * 群の参照と生エントリから backfillDetails の入力を作る。
@@ -30,8 +31,9 @@ export function backfillDetails(db, { targetSessionId, originSessionId, turnTupl
     .prepare('SELECT DISTINCT turn_number FROM details WHERE session_id = ? AND origin_session_id = ?')
     .all(targetSessionId, originSessionId)
     .map((row) => row.turn_number));
+  const floor = writeFloor(db, targetSessionId, originSessionId);
   const pending = turnTuples
-    .filter((tuple) => tuple.refresh || !stored.has(tuple.turnNumber))
+    .filter((tuple) => stored.has(tuple.turnNumber) ? tuple.refresh : !isPruned(floor, tuple.createdAt))
     .map((tuple) => ({ ...tuple, blocks: extractDetailBlocks(tuple.entries, { turnNumber: tuple.turnNumber }) }))
     .filter((tuple) => tuple.blocks.length > 0);
   if (pending.length === 0) return 0;

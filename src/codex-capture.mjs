@@ -11,6 +11,7 @@ import {
   codexSessionIdToThreadId,
   isCodexSessionId,
 } from './hosts/identity.mjs';
+import { isPruned, writeFloor } from './storage-prune-watermark.mjs';
 
 // session identity の正本は hosts/identity.mjs。既存 import 面のため再 export する。
 export {
@@ -96,16 +97,37 @@ function captureParsedRollout(db, { candidate, sessionId, projectPath, now, fork
   }
   parsed ??= parseCodexRolloutFile(candidate.rolloutPath, { trackBoundaries: true });
   const base = cursor ?? { dbTurns: 0, activeTurns: 0, bodyRows: 0, bodyLastId: 0, detailRows: 0, detailLastId: 0 };
-  const rows = buildBodyRowsFromActiveTurns(parsed.activeTurns, { sessionId, now, turnNumberBase: base.dbTurns });
-  const detailRows = buildDetailRowsFromActiveTurns(parsed.activeTurns, { sessionId, now, turnNumberBase: base.dbTurns });
+  // A full read of a pruned session must not bring back turns behind the watermark. A cursor reads only new turns.
+  const keptBy = (floor) => floor === null ? () => true
+    : (turn) => !isPruned(floor, pickTurnCreatedAt(turn.messages ?? [], null));
+  const currentFloor = () => cursor ? null : writeFloor(db, sessionId);
+  const build = (floor) => {
+    const turns = parsed.activeTurns.filter(keptBy(floor));
+    const options = { sessionId, now, turnNumberBase: base.dbTurns };
+    return { floor, turns, rows: buildBodyRowsFromActiveTurns(turns, options),
+      detailRows: buildDetailRowsFromActiveTurns(turns, options) };
+  };
+  let built = build(currentFloor()); // outside the write lock; redone if a prune committed in between
 
   let detailSync = null;
   let forkLabel = null;
-  let wanted = null;
+  let rows = [];
+  let wanted = [];
   let identity = null;
   db.exec('BEGIN IMMEDIATE');
   try {
     if (cursor && !sameCursorRow(readCursorRow(db, sessionId), cursor.row)) throw new StaleCursor();
+    if (currentFloor() !== built.floor) built = build(currentFloor());
+    const detailRows = built.detailRows;
+    rows = built.rows;
+    // Nothing left to store must not create an empty session.
+    const prunedOnly = built.floor !== null && built.turns.length === 0 &&
+      !db.prepare('SELECT 1 FROM sessions WHERE session_id = ?').get(sessionId);
+    if (prunedOnly) {
+      db.exec('COMMIT');
+      rows = [];
+      return captureResult({ kept: 0, inserted: 0, removed: 0 });
+    }
     // 分身席は rollout の cwd (分身の作業場) ではなく本席の project に登録する。
     identity = clone ?? resolveCloneIdentity(db, sessionId, {});
     db.prepare(
@@ -140,7 +162,7 @@ function captureParsedRollout(db, { candidate, sessionId, projectPath, now, fork
     syncBodyRows(db, sessionId, rows, now, before);
     wanted = dropIgnoredDuplicates(detailRows, cursor && ((row) => hasDetailSource(db, sessionId, row, cursor.detailLastId)));
     detailSync = syncDetailRows(db, sessionId, wanted, now, base.detailLastId);
-    saveCursor(db, { sessionId, candidate, parsed, cursor, base, rows, wanted, now });
+    saveCursor(db, { sessionId, candidate, parsed, cursor, base, rows, wanted, now, kept: keptBy(built.floor) });
 
     db.exec('COMMIT');
   } catch (err) {
@@ -148,28 +170,32 @@ function captureParsedRollout(db, { candidate, sessionId, projectPath, now, fork
     throw err;
   }
 
-  const result = {
-    status: 'captured',
-    source: 'codex-rollout',
-    sourceAgent: 'codex',
-    threadId: candidate.id,
-    sessionId,
-    projectPath: identity?.projectPath ?? candidate.cwd ?? projectPath,
-    ...(identity ? { cloneId: identity.cloneId } : {}),
-    rolloutPath: candidate.rolloutPath,
-    capturedTurns: base.activeTurns + parsed.activeTurnCount,
-    capturedRows: base.bodyRows + rows.length,
-    forkLabel,
-    capturedDetails: base.detailRows + wanted.length,
-    keptDetails: base.detailRows + detailSync.kept,
-    writtenDetails: detailSync.inserted,
-    removedDetails: detailSync.removed,
-    stats: parsed.stats,
-  };
-  // The parse of this capture, so the caller builds usage without reading the rollout again.
-  // Not enumerable: results are printed as JSON and compared by value.
-  Object.defineProperty(result, 'parsedRollout', { value: parsed, enumerable: false });
-  return result;
+  return captureResult(detailSync);
+
+  function captureResult(sync) {
+    const result = {
+      status: 'captured',
+      source: 'codex-rollout',
+      sourceAgent: 'codex',
+      threadId: candidate.id,
+      sessionId,
+      projectPath: identity?.projectPath ?? candidate.cwd ?? projectPath,
+      ...(identity ? { cloneId: identity.cloneId } : {}),
+      rolloutPath: candidate.rolloutPath,
+      capturedTurns: base.activeTurns + parsed.activeTurnCount,
+      capturedRows: base.bodyRows + rows.length,
+      forkLabel,
+      capturedDetails: base.detailRows + wanted.length,
+      keptDetails: base.detailRows + sync.kept,
+      writtenDetails: sync.inserted,
+      removedDetails: sync.removed,
+      stats: parsed.stats,
+    };
+    // The parse of this capture, so the caller builds usage without reading the rollout again.
+    // Not enumerable: results are printed as JSON and compared by value.
+    Object.defineProperty(result, 'parsedRollout', { value: parsed, enumerable: false });
+    return result;
+  }
 }
 
 function sameCursorRow(a, b) {
@@ -186,14 +212,14 @@ function hasDetailSource(db, sessionId, row, lastId) {
 }
 
 /** Move the cursor to the newest quiescent boundary of this parse, or keep the old one, or drop a stale one. */
-function saveCursor(db, { sessionId, candidate, parsed, cursor, base, rows, wanted, now }) {
+function saveCursor(db, { sessionId, candidate, parsed, cursor, base, rows, wanted, now, kept }) {
   const boundary = parsed.boundary;
   if (!boundary) {
     if (!cursor) deleteCursor(db, sessionId);
     else bumpWriteSeq(db, sessionId);
     return;
   }
-  const tailTurns = parsed.activeTurns.slice(0, boundary.turns);
+  const tailTurns = parsed.activeTurns.slice(0, boundary.turns).filter(kept);
   const dbTurns = base.dbTurns + tailTurns.filter((turn) => !isEmptyTurn(turn)).length;
   const bodyRows = rows.filter((row) => row.turnNumber <= dbTurns).length;
   const detailRows = wanted.filter((row) => row.turnNumber <= dbTurns).length;

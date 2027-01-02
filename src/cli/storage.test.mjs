@@ -135,3 +135,12 @@ test('THROUGHLINE_HOME moves the database and the app state stores', (t) => {
     join(tl, 'app-config', 'runtime-errors.config.json'),
   ]);
 });
+
+test('export leaves out the temp directory of storage prune', (t) => {
+  const { root, home, env } = sandbox(t);
+  mkdirSync(join(home, '.throughline', 'vacuum-tmp', '1-a'), { recursive: true });
+  writeFileSync(join(home, '.throughline', 'vacuum-tmp', '1-a', 'copy'), 'x');
+  const to = join(root, 'out');
+  assert.equal(cli(['export', '--to', to, '--json'], env).code, 0);
+  assert.equal(existsSync(join(to, 'vacuum-tmp')), false);
+});

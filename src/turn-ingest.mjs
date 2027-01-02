@@ -3,6 +3,7 @@ import { isAbsolute } from 'node:path';
 import { DB_PATH, openDb } from './db.mjs';
 import { needsLazyL1, triggerLazyL1BestEffort } from './l1-worker-trigger.mjs';
 import { sameProjectPath } from './project-path.mjs';
+import { isPruned, writeFloor } from './storage-prune-watermark.mjs';
 import { TURN_START_PROMPT } from './turn-start.mjs';
 import { GEMINI_WEB_HOST, GEMINI_WEB_SESSION_PREFIX, OPENCODE_HOST, OPENCODE_SESSION_PREFIX } from './hosts/identity.mjs';
 import { cloneIdentityFromEnv, markForkSessionFromEnv, registerCloneSession, resolveCloneIdentity } from './session-kind.mjs';
@@ -46,9 +47,13 @@ export function ingestTurns(input, { dbPath, now = Date.now(), trigger = trigger
     active = true;
     // Labels come before any body. A clone is stored under its seat's project, not the request's workspace.
     const clone = resolveCloneIdentity(db, sessionId, env);
+    const floor = writeFloor(db, sessionId);
+    // Turns behind the prune watermark are acknowledged without being stored.
+    const writable = turns.filter((turn) => !isPruned(floor, turn.at));
+    const known = db.prepare('SELECT 1 FROM sessions WHERE session_id = ?').get(sessionId);
     if (clone) {
       if (registerCloneSession(db, sessionId, clone, turns[0].at) !== 'marked') throw fail('E_CLONE_SESSION_CONFLICT');
-    } else {
+    } else if (writable.length > 0 || known) {
       markForkSessionFromEnv(db, sessionId, projectPath, env, turns[0].at);
       db.prepare(`INSERT INTO sessions (session_id, project_path, created_at, updated_at)
         VALUES (?, ?, ?, ?) ON CONFLICT(session_id) DO NOTHING`).run(sessionId, projectPath, turns[0].at, turns[0].at);
@@ -60,7 +65,7 @@ export function ingestTurns(input, { dbPath, now = Date.now(), trigger = trigger
     const insert = db.prepare(`INSERT INTO bodies
         (session_id, origin_session_id, turn_number, role, text, token_count, created_at, turn_start)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
-    for (const turn of turns) {
+    for (const turn of writable) {
       // The user row is 1 ms earlier so that readers ordering by time keep the pair in order.
       for (const [role, body, at, start] of [
         ['user', turn.user, turn.at - 1, TURN_START_PROMPT], ['assistant', turn.assistant, turn.at, null],
@@ -70,8 +75,10 @@ export function ingestTurns(input, { dbPath, now = Date.now(), trigger = trigger
         if (!row) insert.run(sessionId, sessionId, turn.number, role, body, Math.round(body.length / 4), at, start);
       }
     }
-    db.prepare('UPDATE sessions SET updated_at = MAX(updated_at, ?) WHERE session_id = ?')
-      .run(Math.max(...turns.map((turn) => turn.at)), sessionId);
+    if (writable.length > 0) {
+      db.prepare('UPDATE sessions SET updated_at = MAX(updated_at, ?) WHERE session_id = ?')
+        .run(Math.max(...writable.map((turn) => turn.at)), sessionId);
+    }
     db.exec('COMMIT');
     active = false;
     // 要約は待たない。ACK を返してから別の process が進める（ADR 0084）。

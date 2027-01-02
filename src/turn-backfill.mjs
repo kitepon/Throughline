@@ -30,6 +30,7 @@ import {
   sliceInFlightTurnEntries,
 } from './transcript-reader.mjs';
 import { dataRoot } from './storage-roots.mjs';
+import { isPruned, readPruneWatermark, writeFloor } from './storage-prune-watermark.mjs';
 
 /**
  * バックフィル回収実績を ~/.throughline/logs/backfill.log に 1 行 JSON で記録する。
@@ -106,16 +107,21 @@ function backfillRewritableTranscript(db, { targetSessionId, originSessionId, gr
   let skippedExisting = 0;
   const turnNumbers = [];
   const insertedTurnNumbers = [];
+  const kept = [];
 
   db.exec('BEGIN');
   try {
+    const floor = writeFloor(db, targetSessionId, originSessionId);
     for (const g of groups) {
       const existing = storedTurnNumber(g);
       if (existing !== null) {
         skippedExisting++;
+        kept.push(g);
         turnNumbers.push(existing);
         continue;
       }
+      if (isPruned(floor, completedAt(g))) continue;
+      kept.push(g);
       const turnNumber = writeBase + g.representative.index;
       const assistantAt = g.representative.timestamp ?? now;
       const userAt = g.user.timestamp ?? assistantAt;
@@ -137,10 +143,10 @@ function backfillRewritableTranscript(db, { targetSessionId, originSessionId, gr
     groups: groups.length,
     insertedTurns,
     skippedExisting,
-    lastTurnNumber: turnNumbers.at(-1),
+    lastTurnNumber: turnNumbers.at(-1) ?? null,
     turnNumbers,
     insertedTurnNumbers,
-    turnRefs: turnRefsOf(groups, turnNumbers),
+    turnRefs: turnRefsOf(kept, turnNumbers),
     rewritten,
   };
 }
@@ -164,8 +170,10 @@ export function readStoredTurns(db, originSessionId) {
   const answered = new Set();
   const requestAt = new Map();
   const answerAt = new Map();
+  const newestAt = new Map();
   const add = (turnNumber, role, createdAt) => {
     numbers.add(turnNumber);
+    newestAt.set(turnNumber, Math.max(newestAt.get(turnNumber) ?? createdAt, createdAt));
     if (role === 'user') requestAt.set(createdAt, [...(requestAt.get(createdAt) ?? []), turnNumber]);
     if (role === 'assistant') {
       answered.add(turnNumber);
@@ -181,6 +189,10 @@ export function readStoredTurns(db, originSessionId) {
 
   return {
     add,
+    /** The prune watermark that applies to new turns, or null (hasPreWatermarkTurn, from the rows already read). */
+    floor(watermark) {
+      return watermark === null || [...newestAt.values()].some((at) => at < watermark) ? null : watermark;
+    },
     find(userAt, fragments) {
       if (userAt == null) return fragments.findLast((f) => numbers.has(f.index))?.index ?? null;
       const paired = requestAt.get(userAt)?.find((n) => answered.has(n));
@@ -225,22 +237,27 @@ export function backfillBodies(db, { targetSessionId, originSessionId, transcrip
   let insertedTurns = 0;
   let skippedExisting = 0;
   let turnNumbers = [];
+  let kept = groups; // turnNumbers pairs with these; turns behind the prune watermark drop out
   const insertedTurnNumbers = [];
   const result = () => ({
     groups: groups.length,
     insertedTurns,
     skippedExisting,
-    lastTurnNumber: turnNumbers.at(-1),
+    lastTurnNumber: turnNumbers.at(-1) ?? null,
     turnNumbers,
     insertedTurnNumbers,
-    turnRefs: turnRefsOf(groups, turnNumbers),
+    turnRefs: turnRefsOf(kept, turnNumbers),
   });
 
   // 受領は行が実際にある番号で出す (ADR 0065)。全部保存済みなら、書き込みロックを取らない。
   const before = readStoredTurns(db, originSessionId);
-  turnNumbers = groups.map((g) => before.find(g.user.timestamp, g.fragments));
+  const floorBefore = before.floor(readPruneWatermark(db));
+  const found = groups.map((g) => ({ g, n: before.find(g.user.timestamp, g.fragments) }))
+    .filter(({ g, n }) => n !== null || !isPruned(floorBefore, completedAt(g)));
+  kept = found.map(({ g }) => g);
+  turnNumbers = found.map(({ n }) => n);
   if (turnNumbers.every((n) => n !== null)) {
-    skippedExisting = groups.length;
+    skippedExisting = kept.length;
     return result();
   }
   turnNumbers = [];
@@ -248,14 +265,19 @@ export function backfillBodies(db, { targetSessionId, originSessionId, transcrip
   db.exec('BEGIN IMMEDIATE');
   try {
     const stored = readStoredTurns(db, originSessionId);
+    const floor = stored.floor(readPruneWatermark(db));
+    kept = [];
     for (const g of groups) {
       // 保存済み（途中まで取り込んだ群を含む）なら、代表断片の差し替えはしない (refuter 修正1)。
       const existing = stored.find(g.user.timestamp, g.fragments);
       if (existing !== null) {
         skippedExisting++;
+        kept.push(g);
         turnNumbers.push(existing);
         continue;
       }
+      if (isPruned(floor, completedAt(g))) continue;
+      kept.push(g);
       const turnNumber = stored.free(g.representative.index);
       const assistantAt = g.representative.timestamp ?? now;
       const userAt = g.user.timestamp ?? assistantAt;
@@ -293,6 +315,16 @@ export function backfillBodies(db, { targetSessionId, originSessionId, transcrip
   }
 
   return result();
+}
+
+const completedAt = (g) => g.representative.timestamp ?? g.user.timestamp;
+
+/** True when every completed turn of the transcript is behind the prune watermark, so a Stop would store nothing. */
+export function allTurnsPruned(db, sessionId, transcriptPath) {
+  const floor = writeFloor(db, sessionId);
+  if (floor === null) return false;
+  const groups = getLogicalTurnGroups(transcriptPath);
+  return groups.length > 0 && groups.every((g) => isPruned(floor, completedAt(g)));
 }
 
 /** 群ごとの「transcript 上の user 行」「bodies の turn_number」「完了時刻」。L3 の回収が使う。 */
