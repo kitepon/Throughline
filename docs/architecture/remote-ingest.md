@@ -146,6 +146,11 @@ stateDiagram-v2
 The label is checked on every `--clone` call, also when all bytes are already stored:
 `ready` always means "stored as this clone".
 
+## Retention
+
+`ingestRemoteTranscript` also records `remote_transcript_meta (claude_session_id, session_id, updated_at)` in the same
+transaction. After [storage prune](storage-prune.md), turns behind the watermark are acknowledged without being stored.
+
 ## Function diagram
 
 | Caller | Function / source | Result |

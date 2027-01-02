@@ -1,5 +1,5 @@
 /**
- * cli/storage.mjs — `storage locate` and `storage export` (ADR 0073).
+ * cli/storage.mjs — `storage locate`, `storage export` (ADR 0073) and `storage prune` (ADR 0091).
  *
  * Hosts learn where Throughline keeps data and take consistent copies only through these commands.
  */
@@ -10,13 +10,14 @@ import { isAbsolute, join, relative, resolve } from 'node:path';
 import { openReadOnlyDb } from '../db.mjs';
 import { applyAndVerifyWindowsAcl, isWindows } from '../os/windows-acl.mjs';
 import { storageLocations } from '../storage-roots.mjs';
+import { MAX_RETENTION_DAYS, STORAGE_PRUNE_SCHEMA, pruneStorage } from '../storage-prune.mjs';
 
 export const STORAGE_EXPORT_SCHEMA = 'throughline.storage_export.v1';
 
 const SQLITE_HEADER = 'SQLite format 3\0';
 // Recreated on demand by Throughline, so a copy is never needed.
 const LOCK_NAMES = new Set(['.log-retention.sqlite', '.lifecycle.sqlite']);
-const DERIVED_DIRS = new Set(['haiku-workdir', 'terminal-runtimes', 'grok-events']);
+const DERIVED_DIRS = new Set(['haiku-workdir', 'terminal-runtimes', 'grok-events', 'vacuum-tmp']);
 // On Windows defaults app state and app config share one directory; these names belong to app config.
 const CONFIG_NAMES = new Set(['runtime-errors.config.json', 'runtime-errors.report.config.json']);
 
@@ -161,6 +162,7 @@ export function exportStorage(to, env = process.env) {
 
 export function parseArgs(argv = []) {
   const [command, ...rest] = argv;
+  if (command === 'prune') return parsePrune(rest);
   if (command === 'locate' && rest.length === 1 && rest[0] === '--json') return { command };
   if (command === 'export') {
     let to = null;
@@ -177,15 +179,49 @@ export function parseArgs(argv = []) {
   throw new TypeError('usage error');
 }
 
+function parsePrune(rest) {
+  const request = { command: 'prune', days: null, dryRun: false };
+  let json = false;
+  for (let index = 0; index < rest.length; index += 1) {
+    if (rest[index] === '--json' && !json) json = true;
+    else if (rest[index] === '--dry-run' && !request.dryRun) request.dryRun = true;
+    else if (rest[index] === '--days' && request.days === null && /^[1-9]\d*$/u.test(rest[index + 1] ?? '') &&
+        Number(rest[index + 1]) <= MAX_RETENTION_DAYS) {
+      request.days = Number(rest[index + 1]);
+      index += 1;
+    } else throw new TypeError('usage error');
+  }
+  if (!json || request.days === null) throw new TypeError('usage error');
+  return request;
+}
+
+async function runPrune({ days, dryRun }, { stdout, env }) {
+  try {
+    stdout.write(`${JSON.stringify(await pruneStorage({ days, dryRun, env }))}\n`);
+    return 0;
+  } catch (error) {
+    stdout.write(`${JSON.stringify({ schema: STORAGE_PRUNE_SCHEMA, status: 'failed', code: error.code,
+      message: error.message.slice(0, 500), ...error.extra })}\n`);
+    return 1;
+  }
+}
+
+/** Returns the exit code; a promise of it for `prune`. */
 export function run(argv = [], { stdout = process.stdout, env = process.env } = {}) {
   let request;
   try {
     request = parseArgs(argv);
   } catch {
+    if (argv[0] === 'prune') {
+      stdout.write(`${JSON.stringify({ schema: STORAGE_PRUNE_SCHEMA, status: 'failed', code: 'THROUGHLINE_INVALID_ARGS',
+        message: `usage: throughline storage prune --days <1..${MAX_RETENTION_DAYS}> [--dry-run] --json` })}\n`);
+      return 2;
+    }
     stdout.write(`${JSON.stringify({ schema: STORAGE_EXPORT_SCHEMA, status: 'failed', code: 'invalid_request',
       message: 'usage: throughline storage locate --json | storage export --to <dir> --json' })}\n`);
     return 2;
   }
+  if (request.command === 'prune') return runPrune(request, { stdout, env });
   if (request.command === 'locate') {
     stdout.write(`${JSON.stringify(storageLocations(env))}\n`);
     return 0;

@@ -11,6 +11,7 @@ import { sameProjectPath } from '../project-path.mjs';
 import { cloneIdentityFromEnv, markCloneSession, markForkSessionFromEnv, resolveCloneIdentity } from '../session-kind.mjs';
 import { TURN_START_PROMPT } from '../turn-start.mjs';
 import { logHookFailure } from '../hook-failure-log.mjs';
+import { isPruned, writeFloor } from '../storage-prune-watermark.mjs';
 import { recordRuntimeErrorBestEffort } from '../runtime-error-store.mjs';
 import { ANTIGRAVITY_HOST, ANTIGRAVITY_SESSION_PREFIX, isAntigravitySessionId } from './identity.mjs';
 
@@ -136,6 +137,12 @@ const stepsDirOf = (logs) => join(dirname(logs), 'steps');
 const brainLogs = (conversationId) => join(antigravityHome(), 'brain', conversationId, '.system_generated', 'logs');
 const logIn = (logs) => ['transcript_full.jsonl', 'transcript.jsonl'].map((name) => join(logs, name)).find(existsSync) ?? null;
 
+/** Turns behind the prune watermark are not stored again (ADR 0091). */
+function unprunedTurns(db, target, sessionId, turns) {
+  const floor = writeFloor(db, target, sessionId);
+  return turns.filter((turn) => !isPruned(floor, turn.assistantAt));
+}
+
 /**
  * Insert missing turns and grow stored ones; the caller holds the write transaction. A stored text is replaced only
  * by a text that contains it, so memory is never replaced by less (an overlapping capture may hold an older read).
@@ -243,6 +250,7 @@ export function recaptureAntigravity(conversationId) {
     db.exec('BEGIN IMMEDIATE');
     try {
       ({ target } = resolveMergeTarget(db, sessionId));
+      turns = unprunedTurns(db, target, sessionId, turns);
       bodies = storeBodies(db, { target, sessionId, turns });
       db.exec('COMMIT');
     } catch (error) {
@@ -333,9 +341,8 @@ export function captureAntigravityStop(payload, { env = process.env } = {}) {
   // The hook may name the shortened log; the full one beside it is the reference.
   const full = join(logs, 'transcript_full.jsonl');
   const source = lstatSync(full, { throwIfNoEntry: false })?.isFile() ? full : transcriptPath;
-  const turns = parseAntigravityTurns(readFileSync(source, 'utf8'));
-  if (turns.length === 0) return;
-  const latest = turns.at(-1);
+  const parsed = parseAntigravityTurns(readFileSync(source, 'utf8'));
+  if (parsed.length === 0) return;
 
   const db = openDb();
   let active = false;
@@ -343,6 +350,13 @@ export function captureAntigravityStop(payload, { env = process.env } = {}) {
     db.exec('BEGIN IMMEDIATE');
     active = true;
     const sessionId = `${ANTIGRAVITY_SESSION_PREFIX}${conversationId}`;
+    const turns = unprunedTurns(db, resolveMergeTarget(db, sessionId).target, sessionId, parsed);
+    if (turns.length === 0) {
+      db.exec('COMMIT');
+      active = false;
+      return;
+    }
+    const latest = turns.at(-1);
     const clone = resolveCloneIdentity(db, sessionId, env);
     const effectiveProject = clone?.projectPath ?? project;
     db.prepare(`INSERT INTO sessions (session_id, project_path, created_at, updated_at)

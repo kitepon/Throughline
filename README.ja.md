@@ -481,6 +481,7 @@ Throughline state をまだ書いていない現在セッションも表示で�
 | `throughline harness-entries --json` | `install` が各 harness へ書く hook エントリと設定を表示（`bellteam.harness-entries.v1`）。共有の CLI ファイルを自分で書くホスト向け。何も書かない（[ADR 0074](docs/adr/0074-harness-entries-contract.md)） |
 | `throughline storage locate --json` | データ・app-state・app-config の置き場所を `throughline.storage_locations.v1` で表示（`THROUGHLINE_HOME` か既定）。何も読まず作らない（[ADR 0073](docs/adr/0073-storage-location-and-export-contract.md)） |
 | `throughline storage export --to <dir> --json` | 保存領域全体の一貫したコピーを、存在しない／空の `<dir>` へ `THROUGHLINE_HOME` の形で書き出し、`throughline.storage_export.v1` を表示 |
+| `throughline storage prune --days <N> [--dry-run] --json` | N日（1〜36500）使っていない終わった会話を削除して保存領域を圧縮する。`--dry-run` は件数を数えるだけ。削除した会話は呼び戻せない。呼んだ時だけ動く（[ADR 0091](docs/adr/0091-storage-prune-retention-contract.md)） |
 | `throughline migrate --json` | 既存の Throughline データベースだけを現行 schema へ移行し、版付きの結果を返す。データベースが無ければ作らない。未来の schema と移行失敗は非ゼロで終わる |
 | `throughline runtime-errors enable --json` | Throughline所有のruntime error収集を有効化（既定OFF） |
 | `throughline runtime-errors disable --json` | Throughline所有のruntime error収集を無効化 |

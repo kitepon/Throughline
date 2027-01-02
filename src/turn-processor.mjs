@@ -28,8 +28,9 @@ import {
   readTranscript,
   readLatestLogicalTurnCompletions,
 } from './transcript-reader.mjs';
-import { backfillBodies, logBackfill, readStoredTurns } from './turn-backfill.mjs';
+import { allTurnsPruned, backfillBodies, logBackfill, readStoredTurns } from './turn-backfill.mjs';
 import { backfillDetails, buildTurnTuples } from './detail-backfill.mjs';
+import { isPruned, writeFloor } from './storage-prune-watermark.mjs';
 import { exitInsideL1Summarizer, inL1Summarizer } from './l1-recursion-guard.mjs';
 import { resolveMergeTarget } from './session-merger.mjs';
 import { cloneIdentityFromEnv, markForkSessionFromEnv, registerCloneSession, resolveCloneIdentity } from './session-kind.mjs';
@@ -247,7 +248,9 @@ async function processStop() {
     const flush = await waitForClaudeStopTranscriptFlush({
       transcriptPath: transcript_path,
       lastAssistantMessage: last_assistant_message,
-      isTurnCaptured: (completion) => isLogicalTurnCaptured(db, origin, completion),
+      // A turn behind the prune watermark is settled too: it is never stored again.
+      isTurnCaptured: (completion) => isLogicalTurnCaptured(db, origin, completion) ||
+        isPruned(writeFloor(db, target, origin), completion.fragmentTimestamps.findLast((at) => at != null) ?? completion.userTimestamp),
     });
     if (flush.status === 'transcript_absent' || flush.status === 'transcript_head_lost') {
       // 保存する元が無い。失敗には数えず、どの会話のStopを見送ったかを端末内に残す（ADR 0029・0038）。
@@ -263,6 +266,9 @@ async function processStop() {
       process.exit(0);
     }
   }
+
+  // Every turn of this transcript is behind the prune watermark: there is nothing to store or mark as active.
+  if (allTurnsPruned(db, target, transcript_path)) process.exit(0);
 
   // Stop hook 時点で state ファイルを更新 → token-monitor の「アクティブ行」判定が
   // アシスタント応答終了時刻まで追従する

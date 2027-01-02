@@ -12,6 +12,7 @@ Throughlineは、5つのhost（Claude Code、Codex、Grok、Cursor、Antigravity
 - [observer-check](observer-check.md): `throughline observer-check` の要求/応答schema、token、キャンセル、派生cache。
 - [Antigravity capture](antigravity-capture.md): Antigravity CLIの記録、`/tl`と新会話への注入、読取専用の引継ぎ。
 - [remote intake](remote-ingest.md): remote端末の席（Claudeは元の行、ほかのAIは完了ターン）の独立store。
+- [storage prune](storage-prune.md): 古いsessionの任意削除と圧縮、再取り込みを防ぐwatermark（ADR 0091）。
 - [fork session isolation](fork-session-isolation.md): 読取専用forkの除外規則。
 - [clone session isolation](clone-session-isolation.md): BellTeam分身席の記録の分離（schema v15）。
 - [turn intake](turn-ingest.md): transcriptを読めないhost（BellTeamのgemini-webとOpenCode）が完了ターンを渡す `turn-ingest`。

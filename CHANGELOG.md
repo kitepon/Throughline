@@ -10,6 +10,12 @@ shipped to npm but were not individually tagged on GitHub.
 
 ## [Unreleased]
 
+## [0.32.0] - 2027-01-02
+
+### Added
+
+- `storage prune --days <N> [--dry-run] --json` deletes finished sessions unused for N days and compacts the stores (ADR 0091). It runs only when called. Afterwards, hooks and ingest commands do not store the pruned turns again.
+
 ## [0.31.0] - 2027-01-02
 
 ### Added
@@ -3223,7 +3229,8 @@ two attempts, instrument first instead of patching again.
 
 ---
 
-[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.31.0...HEAD
+[Unreleased]: https://github.com/kitepon/Throughline/compare/v0.32.0...HEAD
+[0.32.0]: https://github.com/kitepon/Throughline/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/kitepon/Throughline/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/kitepon/Throughline/compare/v0.29.4...v0.30.0
 [0.29.4]: https://github.com/kitepon/Throughline/compare/v0.29.3...v0.29.4
