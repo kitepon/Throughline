@@ -32,10 +32,15 @@ const sha = (value) => createHash('sha256').update(value).digest('hex');
 
 function store(t) {
   const root = mkdtempSync(join(tmpdir(), 'tl-prune-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  // t.after runs in registration order, and Windows cannot remove a folder holding an open DB.
+  const held = [];
+  t.after(() => {
+    for (const db of held) db.close();
+    rmSync(root, { recursive: true, force: true });
+  });
   const data = join(root, 'data');
   const env = { ...process.env, HOME: root, USERPROFILE: root, THROUGHLINE_HOME: data };
-  return { root, data, env, dbPath: join(data, 'throughline.db') };
+  return { root, data, env, dbPath: join(data, 'throughline.db'), held };
 }
 
 function open(path) {
@@ -270,9 +275,9 @@ test('unresolved remote rows are kept while a live remote Claude session exists'
 });
 
 test('the watermark is judged per turn and never moves back', (t) => {
-  const { dbPath } = store(t);
+  const { dbPath, held } = store(t);
   const db = open(dbPath);
-  t.after(() => db.close());
+  held.push(db);
   assert.equal(readPruneWatermark(db), null);
   turn(db, 's', 1, W + 10, { userAt: W - 10 }); // straddles
   assert.equal(hasPreWatermarkTurn(db, 's', W), false);
@@ -296,9 +301,9 @@ test('the watermark is judged per turn and never moves back', (t) => {
 });
 
 test('a Claude transcript does not bring pruned turns back', (t) => {
-  const { root, dbPath } = store(t);
+  const { root, dbPath, held } = store(t);
   const db = open(dbPath);
-  t.after(() => db.close());
+  held.push(db);
   upsertPruneWatermark(db, { cutoffMs: W, prunedAt: NOW, days: 7 });
   const path = join(root, 'transcript.jsonl');
   writeFileSync(path, [...remotePair(OLD), ...remotePair(RECENT)].join(''));
