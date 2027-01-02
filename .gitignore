@@ -32,3 +32,6 @@ dist/
 
 # Project-local Codex skill/runtime surface (per-machine)
 /.agents/
+
+# Legacy/server-hosted Lattice working directory
+.lattice/

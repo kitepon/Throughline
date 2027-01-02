@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -37,12 +37,6 @@ export function verifyDocs(root = DEFAULT_ROOT) {
   }
 
   const requiredStubs = new Map(Object.entries(COMPATIBILITY_STUBS));
-  for (const fixedPath of fixedDocumentReferences(join(root, '.lattice'))) {
-    if (!fixedPath.startsWith('docs/') || fixedPath.startsWith('docs/archive/')) continue;
-    const name = fixedPath.slice('docs/'.length);
-    if (name.includes('/') || !existsSync(join(archiveRoot, name))) continue;
-    requiredStubs.set(name, `archive/${name}`);
-  }
 
   for (const [name, archiveTarget] of requiredStubs) {
     const path = join(docsRoot, name);
@@ -87,23 +81,6 @@ function verifyLocalLinks(file, errors) {
       errors.push(`${relative(DEFAULT_ROOT, file)}:${link.line}: link切れ ${link.raw}`);
     }
   }
-}
-
-function fixedDocumentReferences(directory) {
-  if (!existsSync(directory)) return [];
-  const references = new Set();
-  const visit = (current) => {
-    for (const entry of readdirSync(current, { withFileTypes: true })) {
-      const path = join(current, entry.name);
-      if (entry.isDirectory()) visit(path);
-      else if (entry.isFile() && statSync(path).size <= 1_000_000) {
-        const source = readFileSync(path, 'utf8');
-        for (const match of source.matchAll(/docs\/[A-Za-z0-9_./-]+\.md/g)) references.add(match[0]);
-      }
-    }
-  };
-  visit(directory);
-  return [...references];
 }
 
 function normalizeTarget(raw) {
