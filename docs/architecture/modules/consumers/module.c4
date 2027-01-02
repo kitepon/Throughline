@@ -1,0 +1,17 @@
+model {
+  consumers = external 'consumers' {
+    description 'External consumers (BellTeam, Aiterm, CLI users and the HTTPS report receiver): call the public CLI and JSON contracts and own what happens downstream.'
+
+    p_cli_users = port 'cli users'
+    p_bellteam = port 'bellteam'
+    p_report_receiver = port 'report receiver'
+  }
+
+}
+
+views {
+  view consumers_function of consumers {
+    title 'consumers'
+    include *, * -> consumers, consumers -> *
+  }
+}

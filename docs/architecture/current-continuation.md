@@ -16,43 +16,7 @@
 
 ## Claude: 停止許可・起動・受領・表示は別の状態
 
-```mermaid
-flowchart TD
-  Compact[PreCompact auto / payload] --> Check[config / host / subagent / Aiterm席 / projectと元のRC登録を照合]
-  Check -->|対象外 / 確定した前回起動失敗| Continue[圧縮又は元の道具を通す]
-  Check -->|前回が認証の失敗| Recheck{CLI認証を1回だけ再確認}
-  Recheck -->|認証あり: 記録とclaimを取り下げ| Request
-  Recheck -->|未認証又は照会失敗: 記録を保持| Continue
-  Check --> Request[requestedを私有recordへ保存 / 圧縮をexit2で止める]
-  Request -->|道具なしでStop| Withdraw[requestedだけ削除 / 後継を作らない]
-  Request --> Tool[PreToolUse / claimを排他的作成]
-  Tool --> Stopped[stopped: 道具保留 / worker起動]
-  Stopped --> Auth{Unix remote必須: CLI認証確認}
-  Auth -->|未認証又は照会失敗| Failed
-  Auth -->|認証あり又は対象外| Snapshot[launching: transcriptから依頼・設定・途中作業snapshot]
-  Snapshot --> OS{OS}
-  OS -->|Unix| BG[claude --bg / 最初の指示にhandoff ID]
-  OS -->|Windows| PTY[製品所有の非表示端末 / 明示session ID]
-  BG --> Launched[launched / 同じ後継の受領を待つ]
-  PTY --> Launched
-  Launched --> First[後継の最初のUserPromptSubmit]
-  First --> Capture[handoff IDで前任照合 / 途中turn DB capture / merge]
-  Capture --> Accept[accepted sidecar / inbox作成]
-  Accept --> Context[backfill / 文脈生成 / adapter出力]
-  Accept --> Ready{Unix remote必須: API応答と接続登録}
-  Ready -->|対象外又は実モデル応答とURLあり| Sent[workerが継続可能性を観測 / sent]
-  Ready -->|APIエラー| FailedTarget[failed: 後継と受領を保持 / 再配送なし]
-  Ready -->|観測できないまま期限| Unknown
-  FailedTarget --> Deny
-  Sent --> Deny[元の道具をdeny / continue false]
-  Launched -->|起動済みか受領したか不明| Unknown[unknown / 後継・入力を増やさない]
-  Unknown --> Deny
-  Stopped -->|後継も受領も無い失敗が確定| Failed[failed / 原本保持 / 失敗の表示は1回 / 道具では再試行なし]
-  Failed --> Continue
-  Context -.-> Host[hostがモデルへ反映 / 業務完了 / 画面表示は別]
-  Sent --> Desktop[明示有効時だけ後継StopでDesktop移動を要求]
-  Desktop --> Idle[手すき又は終了mark安定を確認 / 起動・停止は別OS境界]
-```
+図は `diagrams show continuation_claude_auto`、`diagrams show continuation_function` で表示する。
 
 recordは製品所有の `claude-auto-handoff` 私有file。acceptedは後継hookが別fileへ書き、workerのrecord書換との衝突を避ける。claimは並行PreToolUseからworkerを一つだけ起こすための印。取消APIは無く、requestedの取下げ、有限待ちの期限、外部終了を区別する。
 
@@ -80,61 +44,15 @@ Claude record/forwardのtemp writerは、未公開temp→write/rename→finally�
 
 ## Claude: 引き継ぎ記録の状態
 
-```mermaid
-stateDiagram-v2
-  [*] --> requested: 自動圧縮を止めた
-  requested --> [*]: 道具なしのStop / 手動の圧縮 / Aiterm席
-  requested --> stopped: 最初の道具がclaimを取った
-  stopped --> launching: 認証あり又は対象外
-  stopped --> failed: 認証の失敗 / worker起動失敗
-  stopped --> unknown: worker起動の結果不明
-  launching --> launched: 後継を起動した
-  launching --> failed: 起動の拒否
-  launching --> unknown: 起動の結果不明
-  launched --> sent: 後継の受領と継続を確認
-  launched --> failed: 受領前の終了 / 後継のAPIエラー
-  launched --> unknown: 期限までに確認できない
-  unknown --> sent: Windowsで遅れた受領
-  failed --> requested: 認証の失敗だけ。次の自動圧縮で認証を確認でき、新しいhandoff IDになる
-  failed --> [*]: Aiterm席の取り下げ
-```
+状態機械の正本は [claude-auto-handoff.machine.json](../../src/claude-auto-handoff.machine.json)。
 
 ## Claude: 認証の確認のデータの流れ
 
-```mermaid
-flowchart LR
-  Worker[worker: 後継の起動前] --> Check[claudeSignInError]
-  Compact[PreCompact auto: 認証の失敗の記録] --> Check
-  Check -->|project_path / successorEnv / 10秒| Cli[claude auth status --json]
-  Cli -->|loggedInだけを読む| Check
-  Check -->|workerへ: 固定の理由| Record[(私有record: failed / error_code)]
-  Check -->|PreCompactへ: 認証あり| Withdraw[recordとclaimを削除] --> New[(新しいrecord: requested)]
-  Check -->|PreCompactへ: それ以外| Keep[recordを変えず圧縮を通す]
-  Record -->|workerを待った呼び出しだけ| Notice[失敗の表示]
-```
+図は `diagrams show continuation_claude_auto` で表示する。
 
 ## Claude: 旧会話入力の配送と結果不明
 
-```mermaid
-flowchart TD
-  Old[旧会話UserPromptSubmit] --> Kind[利用者 / peer / 通知 / slashを分類]
-  Kind --> Current[今の後継を解決]
-  Current --> Wake{利用者入力だけ / 停止を確認できるか}
-  Wake -->|不可 / 稼働中 / 対象外| Pending[pending fileへenqueue]
-  Wake -->|可 / wake claim取得| Hold[claimedとしてhold / 起こす命令]
-  Hold -->|同じ後継の起動を確認| Settle[held入力を削除]
-  Hold -->|確定失敗 / copy生成| Release[copy停止削除を試す / heldをpendingへ戻す]
-  Release --> Pending
-  Hold -->|timeout等不明| Keep[claimedを保持 / 再投入しない]
-  Pending --> Hook[後継prompt / tool / Stop待つhook]
-  Hook --> Claim[renameでclaim / 届いた順にformat]
-  Claim --> Emit[context stdout又はStop stderr / exit2]
-  Emit --> Done[出力callback後settle / private配送log]
-  Claim -->|中断・出力不明| Keep
-  Hook -->|さらに引継ぎ済み| Move[残pendingを今の後継へrename移送]
-  Hook -->|期限 / orphan / 新waiterに交代| End[受け取らず待機hook終了]
-  Done -.-> Model[モデルの読了・依頼採用・応答完了は別]
-```
+図は `diagrams show continuation_function` で表示する。
 
 所有は製品のinbox。pending、claimed、長文full、waiter、wakingを別stateとして扱う。claimedは1分より前なら公開unknown件数に数えるが、pendingへ自動復帰しない。context経路は9000字に届く順のprefixだけ、Stopは長文1件60000字超で頭とfull参照へし、full保存失敗時は既存の切詰め動作を持つ。入力は7日、指されない空inboxは24hの保持期限を持つ。
 
@@ -149,31 +67,7 @@ flowchart TD
 
 ## Codex: 製品DBと外部配送API
 
-```mermaid
-flowchart TD
-  Hook[PreCompact auto / Codex Desktop payload] --> Guard[config / native ID / project / source turn照合]
-  Guard --> Existing[既配送後継 / 進行中又は再開可能な要求を先に探す]
-  Existing --> Request[要求をDBへ一意登録 / requested]
-  Request --> Prepare[worker: 元turn進捗・native job・子作業照合 / capture / 要約準備]
-  Prepare --> Ready[sourceStopGate.ready]
-  Ready --> Auth[hook: active goal等確認 / authorizedをDB保存]
-  Auth --> StopReply[continue falseでhostへ停止要求]
-  StopReply --> Boundary[worker: 元turn実停止を観測 / source_stopped]
-  Boundary --> Freeze[不変snapshot凍結 / lineage照合 / memory_ready]
-  Freeze --> Stage[mutation_stage create又はinjectを先に保存]
-  Stage --> Target[公開receiver APIで後継作成・memory注入・設定照合・open]
-  Target --> TargetReady[target_ready / 元境界と後継未入力を再確認]
-  TargetReady --> Submit[mutation_stage submitをDB確定 / 公開配送API呼出]
-  Submit --> Receipt[queued_submission_id / submitted]
-  Receipt --> Progress[delivery textとturnを相関 / 後継のassistant進捗]
-  Progress --> Continued[continuedを保存]
-  Continued --> Extras[goal / queue移送 / 元の表示名更新]
-  Prepare -->|停止許可前の失敗| KeepSource[failed / continue true / 元を止めない]
-  Stage -->|作用の結果不明| Unknown[unknown / create・inject再送禁止]
-  Submit -->|明示拒否以外の不明| Unknown
-  Unknown -->|submitだけ相関turn観測時| Receipt
-  Extras -.-> Done[入力の業務完了と画面反映は別]
-```
+図は `diagrams show continuation_codex_auto` で表示する。
 
 状態所有は製品DBのcodex_handoffs、snapshotとsummary cache。配送・ネイティブ操作は外部製品 `aiterm-steer-delivery` の公開 `withCodexReceiver`、`verifyCodexParent`、`submitCodexParentAnswer` を利用し、相手の内部を編集も私有参照もしない。元の停止許可前はmemory準備だけで、後継作成・画面操作・goal停止・配送を行わない。停止要求を返した事実は元turnの実停止を意味しない。
 

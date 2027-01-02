@@ -6,24 +6,7 @@ Remote Claude intake は、host別private storeを持つ独立した公開writer
 
 Schema v13は `sessions` にfork印を持つ。初回promptの引継ぎとmergeはfork sessionを対象にしない。SessionStart、UserPromptSubmit、Stop、Codex capture、remote intakeは、launcherのmarkerからforkを印付けする。forkはpending handoffを登録せず、batonを書かず、Claude auto handoffを起こさない。詳細は[fork session isolation](fork-session-isolation.md)。
 
-```mermaid
-flowchart TD
-  Arg[process.argv cmd/rest] --> Trigger[対象hookだけreport trigger best-effort]
-  Trigger --> Switch[CLI switch: 公開subcommand名]
-  Switch --> CLI[動的import→各run/rest]
-  Switch --> Session[src/session-start.mjs run]
-  CLI --> Err[例外: hook6種は固定runtime codeとhook log→再throw]
-  Session --> Payload[stdin EOF→parseHookPayload・session_id必須]
-  Payload --> DB[getDb: singleton / private DB path]
-  DB --> Init[busy/first-read・WAL・journal limit・FK・initSchema]
-  Init --> Register[sessions INSERT OR IGNORE]
-  Register --> Pending[source clear条件→前任凍結→registerPendingHandoff]
-  Pending --> Decision[logDecision: phase/session/project]
-  Decision --> Host[hostAdapterのSessionStart消費能力]
-  Host -->|Cursor foreground| First[executeFirstPromptHandoff→host注入]
-  Host -->|その他5host| Exit[exit0]
-  First --> Exit
-```
+図は `diagrams show cli_entry_dispatch` で表示する。
 
 monitor taskのprovisioningはgetDb後・sessions登録前に行い、失敗はstderrへ書いて継続する。Cursorの注入が配送されなかった場合もstderrへ書く。run失敗は固定runtime error・hook log・stderr・exit1となる。部分成功を正常な全体完了として扱わない。
 
@@ -68,27 +51,7 @@ Grok は自分の hook file と Claude の設定の両方を読むので、1つ�
 
 ## 初回引継ぎの確定境界
 
-```mermaid
-flowchart TD
-  Host[host hook payload / stdin EOF] --> Start[session-start.run: session登録とintent]
-  Start --> Pending[(pending_handoffs: 製品DB)]
-  Pending --> Caller[初回prompt-submit / Cursor foreground sessionStart]
-  Caller --> Take[executeFirstPromptHandoff]
-  Take --> Consume[consumePendingHandoff: deleteをcommit]
-  Consume --> Source[Claude auto source照会 / baton / 凍結前任を選択]
-  Source --> Baton[consumeBaton又はdiscardBatonOf: 別の確定]
-  Baton --> Resolve[resolveMergeTarget: cycle / depth制限]
-  Resolve --> Merge[mergeSpecificPredecessor: project / 時系列を検証]
-  Merge --> Rows[L1/L2/L3付替えとmerged_into: 同一transaction]
-  Rows --> Accept[auto継続ならaccepted sidecar: 詳細は自動継続図]
-  Accept --> Fill[backfillBodies: 別transaction / 失敗log後継続]
-  Fill --> Context[resume又はauto continuation文脈生成: 文脈復元詳細へ]
-  Context --> Deliver[hostAdapter.deliverHandoffInjection]
-  Deliver --> Visible[stdout / Cursor JSON / Grok履歴書換へ返す]
-  Visible -.-> UI[hostが利用・画面表示: この返却だけでは保証されない]
-  Consume -->|後続が失敗| Partial[pending消費済み / mergeやbatonの確定状況は段階依存]
-  Rows -->|後続が失敗| Partial
-```
+図は `diagrams show continuation_first_handoff` で表示する。
 
 全体を一つのtransactionにはしない。pending消費・baton消費・memory merge・backfillは独立しており、注入に失敗しても先行する確定は巻き戻らない。auto source照合/途中turn捕捉とaccepted sidecarは[自動継続の詳細](current-continuation.md)、文脈生成は[復元詳細](current-projections.md)に接続する。acceptedはbackfill/文脈生成/adapter出力より前であり、注入完了と同義ではない。
 
@@ -104,29 +67,7 @@ flowchart TD
 
 ## Stop記録の確定順と部分成功
 
-```mermaid
-flowchart TD
-  Stop[process-turn / turn-processor.run] --> Parse[stdin EOF / host payload / 再帰guard]
-  Parse --> Resolve[製品DB target / origin / project]
-  Resolve --> Flush[対応hostだけ完了markerと最新又は前回groupを待つ]
-  Flush -->|期限内ready / markerなし旧互換| State[初期state書込 / session更新]
-  Flush -->|transcript absent / head lost| Skip[理由を記録してskip / exit0]
-  Flush -->|不一致deadline等| Fail[例外へfailureContext付与 / callerへ]
-  State --> L2[backfillBodies: 完了pairをDBへtransaction保存]
-  L2 --> Empty{完了groupあり}
-  Empty -->|なし| End[exit0]
-  Empty -->|あり| Receipt[publishCapturedClaudeCompletionReceipts]
-  Receipt --> Private[project別private receipt store / lock / atomic置換]
-  Private --> L3[新規・現在・L2だけのturnのL3をDB transaction保存]
-  L3 --> L1[20turn窓超なら最古の未要約pair→host自身のCLI→DB。失敗はraw L2]
-  L1 --> Usage[任意usage snapshot / state更新]
-  Usage --> End
-  Receipt -->|失敗| Fail
-  L1 -->|失敗| Fail
-  L3 -->|失敗| Fail
-  Private --> Observer[observer projection / 本文freshnessの照合: 投影詳細へ]
-  Observer -.-> Consumer[consumer保存や画面反映: 別所有]
-```
+図は `diagrams show capture_stop_turn` で表示する。
 
 本文保存、完了receipt、L1、L3、最終stateは同時には確定しない。L1/L3で失敗してもL2と公開済みreceiptは取り消されない。receiptは完了pairのidentity/hashであり、全機能完了・consumer消費・本文freshness・画面反映を意味しない。共通Stopのreceipt laneにはGrok/Cursorも含まれる。Codexの完了chainはrolloutのtask_completeを根拠にし、下節の専用captureで記録する。Antigravityは共通Stopを通らず、専用のStop hookで保存する。投影は[投影詳細](current-projections.md)へ接続する。
 
@@ -155,31 +96,7 @@ Windows ACLとOS別pathは[os/windows-acl](../../src/os/windows-acl.mjs)と[os/a
 
 Codex hookは記録とmonitor stateの更新だけを行う。自動refreshは行わない。
 
-```mermaid
-flowchart TD
-  CLI[CLI codex-capture / codex-hook] --> Identity[引数・payload・envの順にthread identityを解決]
-  Identity --> Find[thread-index: sessions再帰列挙 / metadata / project照合]
-  Find --> Relocated[移動threadだけhandoff-stateの最新turn contextでcwd確認]
-  Relocated -->|対象なし| Unavailable[unavailable / hookはskippedへ]
-  Relocated -->|対象あり| Parse[rollout-memory: active turn / rollback / detail抽出]
-  Parse --> Tx[BEGIN IMMEDIATE: session更新]
-  Tx --> Summaries[本文が変わったturnの旧L1だけ削除]
-  Summaries --> Bodies[L2を現在active turnへ全置換]
-  Bodies --> Details[L3共通prefixを保持 / 相違点以降だけ置換]
-  Details --> Commit[COMMIT / captured結果]
-  Tx -->|例外| Rollback[ROLLBACK / callerへthrow]
-  Commit --> Hook{hook event}
-  Hook -->|prompt / tool| State[usage / monitor state: best-effort]
-  Hook -->|Stop| StopState[usage / monitor state: best-effort]
-  StopState --> L1[最古未要約を最大1turn / codex-primary backend]
-  L1 --> Result[JSON又は無出力 / exit]
-  State --> Result
-  L1 -->|backend失敗| Error[private logを先に保存 / event・stage・session]
-  CLI -->|引数・payload・処理例外| Error
-  Error --> Observe[固定aggregate / L1は24h復帰しない場合だけ（Stopのraw L2も失敗に数える）]
-  Observe --> FailExit[元の例外を返す / exit1]
-  CLI -->|pre-compact| Auto[自動継続request: 詳細は自動継続図 / continue true又はfalse]
-```
+図は `diagrams show capture_codex_hook` で表示する。
 
 Codex captureは現在のrolloutを正本とし、L2を全置換、L3は共通prefixを保持する。一つのDB transaction内で古くなったL1だけを除き、capture後に要約が失敗しても取り込みは残る。`captured` は進行中turnも含み得る保存結果であり、完了turn receipt・後継の配送・画面反映を意味しない。
 

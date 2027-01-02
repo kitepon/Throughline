@@ -1,0 +1,64 @@
+model {
+  hosts = module 'hosts' {
+    description 'Adapts each AI coding host: identity, hook commands, transcripts and event claims.'
+
+    p_identity = port 'identity' { metadata { entry 'src/hosts/identity.mjs' } }
+    p_adapters = port 'adapters' { metadata { entry ['src/hosts/index.mjs', 'src/hosts/claude.mjs', 'src/hosts/cursor.mjs', 'src/hosts/codex.mjs', 'src/hosts/grok.mjs'] } }
+    p_hook_commands = port 'hook commands' { metadata { entry 'src/hosts/hook-commands.mjs' } }
+    p_codex_host_state = port 'codex host state' { metadata { entry ['src/hosts/codex-handoff-state.mjs', 'src/hosts/codex-hook-diagnosis.mjs'] } }
+    p_antigravity_cli = port 'antigravity cli' { metadata { entry ['src/hosts/antigravity.mjs', 'src/cli/antigravity-capture.mjs'] } }
+
+    adapters = part 'adapters' { metadata { source ['src/hosts/identity.mjs', 'src/hosts/index.mjs', 'src/hosts/claude.mjs', 'src/hosts/codex.mjs', 'src/hosts/grok.mjs', 'src/hosts/cursor.mjs', 'src/hosts/hook-commands.mjs'] } }
+    codex_state = part 'codex state' { metadata { source ['src/hosts/codex-handoff-state.mjs', 'src/hosts/codex-hook-diagnosis.mjs'] } }
+    antigravity = part 'antigravity' { metadata { source ['src/hosts/antigravity.mjs', 'src/cli/antigravity-capture.mjs'] } }
+    grok_event_claims = store 'grok-events/<sha256>'
+  }
+
+  hosts.adapters -[calls]-> capture.p_transcript
+  hosts.adapters -[calls]-> continuation.p_grok_continue_cli
+  hosts.adapters -[calls]-> continuation.p_grok_history_inject
+  hosts.adapters -[calls]-> hosts.antigravity
+  hosts.adapters -[calls]-> os-runtime.p_flat_machine
+  hosts.adapters -[calls]-> os-runtime.p_host_homes
+  hosts.adapters -[calls]-> os-runtime.p_jsonl_lines
+  hosts.adapters -[calls]-> os-runtime.p_private_fs
+  hosts.adapters -[calls]-> os-runtime.p_storage_roots
+  hosts.antigravity -[calls]-> capture.p_l1_summary
+  hosts.antigravity -[calls]-> capture.p_transcript
+  hosts.antigravity -[calls]-> capture.p_turn_start
+  hosts.antigravity -[calls]-> continuation.p_handoff_executor
+  hosts.antigravity -[calls]-> hosts.adapters
+  hosts.antigravity -[calls]-> os-runtime.p_host_homes
+  hosts.antigravity -[calls]-> os-runtime.p_logging
+  hosts.antigravity -[calls]-> os-runtime.p_project_path
+  hosts.antigravity -[calls]-> runtime-errors.p_store
+  hosts.antigravity -[calls]-> storage.p_baton
+  hosts.antigravity -[calls]-> storage.p_db
+  hosts.antigravity -[calls]-> storage.p_pending_handoff
+  hosts.antigravity -[calls]-> storage.p_prune_watermark
+  hosts.antigravity -[calls]-> storage.p_session_kind
+  hosts.antigravity -[calls]-> storage.p_session_merger
+  hosts.codex_state -[calls]-> hosts.adapters
+  hosts.codex_state -[calls]-> os-runtime.p_project_path
+  hosts.adapters -[writes]-> hosts.grok_event_claims { metadata { caller 'src/hosts/grok.mjs#claimGrokHookEvent' } }
+}
+
+views {
+  view hosts_function of hosts {
+    title 'hosts'
+    include *, * -> hosts, hosts -> *
+  }
+
+  dynamic view hosts_grok_claim {
+    title 'Grok hook event claim'
+    hosts.adapters -> hosts.grok_event_claims 'create the claim file once; a duplicate event is refused'
+  }
+
+  dynamic view hosts_antigravity_capture {
+    title 'Antigravity Stop and recapture'
+    hosts.antigravity -> capture.p_l1_summary 'L1 for older turns'
+    hosts.antigravity -> storage.p_db 'L2 and L3 rows'
+    hosts.antigravity -> storage.p_baton 'baton written by /tl'
+    hosts.antigravity -> storage.p_prune_watermark 'skip turns that were pruned'
+  }
+}

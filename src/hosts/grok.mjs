@@ -23,6 +23,7 @@ import { GROK_HOST, GROK_SESSION_PREFIX, grokBareSessionId, isGrokSessionId } fr
 import { injectGrokHandoffContext } from '../grok-history-inject.mjs';
 import { readTranscript } from '../transcript-reader.mjs';
 import { run as runGrokContinue } from '../cli/grok-continue.mjs';
+import { loadFlatMachine, nextState } from '../flat-machine.mjs';
 import { ensurePrivateDir } from '../private-fs.mjs';
 import { dataRoot } from '../storage-roots.mjs';
 
@@ -67,6 +68,7 @@ export function normalizeGrokHookPayload(payload, { home = homedir(), force = fa
   };
 }
 
+const CLAIM = loadFlatMachine(new URL('./grok-event-claim.machine.json', import.meta.url));
 const CLAIM_NAME = /^[0-9a-f]{64}$/;
 const CLAIM_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
@@ -75,7 +77,8 @@ function removeOldClaims(dir) {
     for (const name of readdirSync(dir)) {
       if (!CLAIM_NAME.test(name)) continue;
       const path = join(dir, name);
-      if (Date.now() - statSync(path).mtimeMs > CLAIM_MAX_AGE_MS) rmSync(path, { force: true });
+      if (Date.now() - statSync(path).mtimeMs > CLAIM_MAX_AGE_MS &&
+          nextState(CLAIM, 'claimed', 'EXPIRE_CLEANUP') === 'absent') rmSync(path, { force: true });
     }
   } catch {
     // Cleanup must never stop the running hook; the next session start tries again.
@@ -97,10 +100,11 @@ export function claimGrokHookEvent(payload, { env = process.env } = {}) {
     writeFileSync(join(dir, createHash('sha256').update(key).digest('hex')), '', { flag: 'wx', mode: 0o600 });
   } catch (error) {
     // Only an existing claim file skips. A folder that cannot be made (mkdir also says EEXIST) must not lose the event.
-    return !(error.code === 'EEXIST' && error.syscall === 'open');
+    if (!(error.code === 'EEXIST' && error.syscall === 'open')) return true;
+    return nextState(CLAIM, 'claimed', 'DUPLICATE') !== 'claimed';
   }
   if (hookEventName === 'session_start') removeOldClaims(dir);
-  return true;
+  return nextState(CLAIM, CLAIM.initial, 'CLAIM') === 'claimed';
 }
 
 function lastUserPromptText(transcriptPath) {

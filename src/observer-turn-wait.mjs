@@ -1,5 +1,8 @@
 import { performance } from 'node:perf_hooks';
 import { resolveObserverTurnFeed } from './observer-turn-feed.mjs';
+import { loadFlatMachine, nextState } from './flat-machine.mjs';
+
+const MACHINE = loadFlatMachine(new URL('./observer-wait.machine.json', import.meta.url));
 
 export const OBSERVER_WAIT_SCHEMA = 'throughline.observer_wait.v1';
 export const DEFAULT_OBSERVER_WAIT_TIMEOUT_SECONDS = 3600;
@@ -46,7 +49,7 @@ export async function waitForObserverTurnChange({
     if (terminal) return terminal;
 
     const remainingMs = deadline - now();
-    if (remainingMs <= 0) return waitWire('timeout', afterCursor, afterCursor);
+    if (remainingMs <= 0) return waitWire(nextState(MACHINE, 'waiting', 'TIMEOUT'), afterCursor, afterCursor);
     await sleep(Math.min(pollIntervalMs, remainingMs), signal);
     throwIfAborted(signal);
   }
@@ -65,11 +68,12 @@ function assertWaitInput({ afterCursor, timeoutSeconds, signal }) {
 }
 
 function terminalWire(result, afterCursor) {
-  if (result?.status === 'resync_required') return waitWire('resync_required', afterCursor, null);
-  if (result?.status === 'ambiguous_parent') return waitWire('ambiguous_parent', afterCursor, null);
-  if (result?.status === 'unchanged') return null;
+  const next = (event) => nextState(MACHINE, 'waiting', event);
+  if (result?.status === 'resync_required') return waitWire(next('RESYNC_REQUIRED'), afterCursor, null);
+  if (result?.status === 'ambiguous_parent') return waitWire(next('AMBIGUOUS_PARENT'), afterCursor, null);
+  if (result?.status === 'unchanged' && next('UNCHANGED') === 'waiting') return null;
   if (['append', 'thread_switched', 'host_switched'].includes(result?.status) && typeof result.throughCursor === 'string') {
-    return waitWire('changed', afterCursor, result.throughCursor);
+    return waitWire(next('CHANGED'), afterCursor, result.throughCursor);
   }
   throw new TypeError('observer wait resolver returned an invalid state');
 }

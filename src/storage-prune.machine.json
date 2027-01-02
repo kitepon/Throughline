@@ -1,0 +1,118 @@
+{
+  "id": "storage-prune",
+  "version": "1",
+  "initial": "idle",
+  "states": {
+    "idle": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Ends when a prune run starts.",
+      "on": {
+        "START": {
+          "target": "inspecting"
+        }
+      }
+    },
+    "inspecting": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Checking the existing stores; ends when all are checked or one is refused.",
+      "on": {
+        "INSPECTED": {
+          "target": "next_db"
+        },
+        "ERROR": {
+          "target": "failed"
+        }
+      }
+    },
+    "next_db": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Choosing the next store; ends when one is opened or none is left. A dry run only counts here.",
+      "on": {
+        "OPEN": {
+          "target": "pruning_db"
+        },
+        "DONE": {
+          "target": "complete"
+        },
+        "INTERRUPT": {
+          "target": "interrupted"
+        },
+        "ERROR": {
+          "target": "failed"
+        }
+      }
+    },
+    "pruning_db": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Deleting expired rows in batches; ends when the leftovers are deleted.",
+      "on": {
+        "BATCH_COMMIT": {
+          "target": "pruning_db"
+        },
+        "NOTHING_TO_PRUNE": {
+          "target": "next_db"
+        },
+        "PRUNED": {
+          "target": "checking_vacuum"
+        },
+        "INTERRUPT": {
+          "target": "interrupted"
+        },
+        "ERROR": {
+          "target": "failed"
+        }
+      }
+    },
+    "checking_vacuum": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Deciding whether to compact; ends with the decision.",
+      "on": {
+        "NO_VACUUM_NEEDED": {
+          "target": "next_db"
+        },
+        "VACUUM_START": {
+          "target": "vacuuming"
+        },
+        "INTERRUPT": {
+          "target": "interrupted"
+        },
+        "ERROR": {
+          "target": "failed"
+        }
+      }
+    },
+    "vacuuming": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Compacting the store; ends when VACUUM returns or throws.",
+      "on": {
+        "VACUUM_OK": {
+          "target": "next_db"
+        },
+        "ERROR": {
+          "target": "failed"
+        }
+      }
+    },
+    "complete": {
+      "type": "final"
+    },
+    "failed": {
+      "type": "final"
+    },
+    "interrupted": {
+      "type": "final"
+    }
+  }
+}

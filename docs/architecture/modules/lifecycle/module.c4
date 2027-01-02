@@ -1,0 +1,76 @@
+model {
+  lifecycle = module 'lifecycle' {
+    description 'Installs hooks, diagnoses the installation, shows the token monitor and updates itself.'
+    metadata { stateless 'Install, diagnostics, monitor rendering and self-update orchestration; durable Windows update lock and journal state machines live in os-runtime.' }
+
+    p_install_cli = port 'install cli' { metadata { entry 'src/cli/install.mjs' } }
+    p_harness_entries_cli = port 'harness entries cli' { metadata { entry 'src/cli/harness-entries.mjs' } }
+    p_doctor_cli = port 'doctor cli' { metadata { entry 'src/cli/doctor.mjs' } }
+    p_status_cli = port 'status cli' { metadata { entry 'src/cli/status.mjs' } }
+    p_factory_diagnostics_cli = port 'factory diagnostics cli' { metadata { entry 'src/cli/factory-diagnostics.mjs' } }
+    p_state_file = port 'state file' { metadata { entry 'src/state-file.mjs' } }
+    p_monitor = port 'monitor' { metadata { entry 'src/token-monitor.mjs' } }
+    p_vscode_task = port 'vscode task' { metadata { entry 'src/vscode-task.mjs' } }
+    p_self_update_cli = port 'self update cli' { metadata { entry 'src/cli/self-update.mjs' } }
+
+    install = part 'install' { metadata { source ['src/cli/install.mjs', 'src/cli/harness-entries.mjs', 'src/vscode-task.mjs', 'src/cli/self-update.mjs'] } }
+    diagnostics = part 'diagnostics' { metadata { source ['src/cli/doctor.mjs', 'src/cli/status.mjs', 'src/cli/factory-diagnostics.mjs', 'src/factory-diagnostics.mjs'] } }
+    monitor = part 'monitor' { metadata { source ['src/state-file.mjs', 'src/token-monitor.mjs'] } }
+    host_hook_configs = store 'host settings, hooks, slash commands, skills, .vscode/tasks.json'
+    monitor_state = store 'state/*.json'
+  }
+
+  lifecycle.diagnostics -[calls]-> capture.p_codex_capture
+  lifecycle.diagnostics -[calls]-> capture.p_codex_threads
+  lifecycle.diagnostics -[calls]-> capture.p_transcript
+  lifecycle.diagnostics -[calls]-> codex-manual.p_codex_smoke_helpers
+  lifecycle.diagnostics -[calls]-> codex-manual.p_trim_model
+  lifecycle.diagnostics -[calls]-> hosts.p_codex_host_state
+  lifecycle.diagnostics -[calls]-> hosts.p_hook_commands
+  lifecycle.diagnostics -[calls]-> hosts.p_identity
+  lifecycle.diagnostics -[calls]-> lifecycle.install
+  lifecycle.diagnostics -[calls]-> lifecycle.monitor
+  lifecycle.diagnostics -[calls]-> os-runtime.p_host_homes
+  lifecycle.diagnostics -[calls]-> os-runtime.p_jsonl_lines
+  lifecycle.diagnostics -[calls]-> os-runtime.p_resolve_program
+  lifecycle.diagnostics -[calls]-> os-runtime.p_storage_roots
+  lifecycle.diagnostics -[calls]-> projections.p_auditor_context
+  lifecycle.diagnostics -[calls]-> projections.p_handoff_record
+  lifecycle.diagnostics -[calls]-> storage.p_db
+  lifecycle.install -[calls]-> continuation.p_claude_auto_config
+  lifecycle.install -[calls]-> hosts.p_hook_commands
+  lifecycle.install -[calls]-> os-runtime.p_host_homes
+  lifecycle.install -[calls]-> os-runtime.p_powershell_quote
+  lifecycle.install -[calls]-> os-runtime.p_process_spawn
+  lifecycle.install -[calls]-> os-runtime.p_storage_roots
+  lifecycle.install -[calls]-> os-runtime.p_windows_update
+  lifecycle.monitor -[calls]-> capture.p_codex_threads
+  lifecycle.monitor -[calls]-> capture.p_codex_usage
+  lifecycle.monitor -[calls]-> capture.p_transcript
+  lifecycle.monitor -[calls]-> hosts.p_identity
+  lifecycle.monitor -[calls]-> os-runtime.p_app_paths
+  lifecycle.monitor -[calls]-> os-runtime.p_private_fs
+  lifecycle.monitor -[calls]-> os-runtime.p_storage_roots
+  lifecycle.monitor -[calls]-> os-runtime.p_terminal_size
+  lifecycle.install -[writes]-> lifecycle.host_hook_configs { metadata { caller 'src/cli/install.mjs#writeSettings' } }
+  lifecycle.monitor -[writes]-> lifecycle.monitor_state { metadata { caller 'src/state-file.mjs#writeSessionState' } }
+}
+
+views {
+  view lifecycle_function of lifecycle {
+    title 'lifecycle'
+    include *, * -> lifecycle, lifecycle -> *
+  }
+
+  dynamic view lifecycle_install {
+    title 'install and uninstall'
+    lifecycle.install -> lifecycle.host_hook_configs 'settings, hooks, slash commands, skills and monitor task'
+    lifecycle.install -> hosts.p_hook_commands 'hook commands of each host'
+  }
+
+  dynamic view lifecycle_self_update {
+    title 'self-update'
+    lifecycle.install -> os-runtime.p_windows_update 'Windows package update'
+    lifecycle.install -> os-runtime.p_process_spawn 'npm'
+  }
+}

@@ -1,0 +1,67 @@
+model {
+  codex-manual = module 'codex-manual' {
+    description 'Explicit manual Codex operations: new thread handoff, trim and diagnostic smoke runs.'
+    metadata { stateless 'Orchestrates explicit manual new-thread, trim and diagnostic smoke operations against Codex app-server without owning persistent Throughline state.' }
+
+    p_codex_handoff = port 'codex handoff' { metadata { entry 'src/codex-handoff.mjs' } }
+    p_trim_model = port 'trim model' { metadata { entry 'src/trim-model.mjs' } }
+    p_trim_cli = port 'trim cli' { metadata { entry 'src/cli/trim.mjs' } }
+    p_codex_resume_cli = port 'codex resume cli' { metadata { entry 'src/cli/codex-resume.mjs' } }
+    p_codex_handoff_start_cli = port 'codex handoff start cli' { metadata { entry 'src/cli/codex-handoff-start.mjs' } }
+    p_codex_threads_cli = port 'codex threads cli' { metadata { entry 'src/cli/codex-threads.mjs' } }
+    p_codex_diagnostics_cli = port 'codex diagnostics cli' { metadata { entry ['src/cli/codex-handoff-smoke.mjs', 'src/cli/codex-handoff-model-smoke.mjs', 'src/cli/codex-host-primitive-audit.mjs', 'src/cli/codex-restore-smoke.mjs', 'src/cli/codex-restore-source-audit.mjs', 'src/cli/codex-rollback-model-visible-smoke.mjs', 'src/cli/codex-visibility-smoke.mjs', 'src/cli/codex-vscode-restore-smoke.mjs', 'src/cli/codex-vscode-rollback-smoke.mjs'] } }
+    p_codex_smoke_helpers = port 'codex smoke helpers' { metadata { entry ['src/codex-host-primitive-audit.mjs', 'src/codex-handoff-smoke.mjs'] } }
+
+    app_server = part 'app server' { metadata { source ['src/codex-app-server.mjs'] } }
+    manual = part 'manual' { metadata { source ['src/codex-handoff.mjs', 'src/trim-model.mjs', 'src/cli/codex-handoff-start.mjs', 'src/cli/codex-resume.mjs', 'src/cli/codex-threads.mjs', 'src/cli/trim.mjs'] } }
+    diagnostics = part 'diagnostics' { metadata { source ['src/codex-handoff-smoke.mjs', 'src/codex-handoff-model-smoke.mjs', 'src/codex-host-primitive-audit.mjs', 'src/codex-restore-source-audit.mjs', 'src/codex-vscode-restore-smoke.mjs', 'src/codex-vscode-rollback-smoke.mjs', 'src/cli/codex-handoff-smoke.mjs', 'src/cli/codex-handoff-model-smoke.mjs', 'src/cli/codex-host-primitive-audit.mjs', 'src/cli/codex-restore-smoke.mjs', 'src/cli/codex-restore-source-audit.mjs', 'src/cli/codex-rollback-model-visible-smoke.mjs', 'src/cli/codex-visibility-smoke.mjs', 'src/cli/codex-vscode-restore-smoke.mjs', 'src/cli/codex-vscode-rollback-smoke.mjs'] } }
+  }
+
+  codex-manual.app_server -[calls]-> os-runtime.p_process_spawn
+  codex-manual.diagnostics -[calls]-> capture.p_codex_capture
+  codex-manual.diagnostics -[calls]-> capture.p_codex_threads
+  codex-manual.diagnostics -[calls]-> capture.p_token_estimator
+  codex-manual.diagnostics -[calls]-> codex-manual.app_server
+  codex-manual.diagnostics -[calls]-> codex-manual.manual
+  codex-manual.diagnostics -[calls]-> hosts.p_identity
+  codex-manual.diagnostics -[calls]-> os-runtime.p_process_spawn
+  codex-manual.diagnostics -[calls]-> os-runtime.p_project_path
+  codex-manual.diagnostics -[calls]-> projections.p_handoff_record
+  codex-manual.diagnostics -[calls]-> storage.p_db
+  codex-manual.diagnostics -[calls]-> storage.p_session_kind
+  codex-manual.manual -[calls]-> capture.p_codex_capture
+  codex-manual.manual -[calls]-> capture.p_codex_threads
+  codex-manual.manual -[calls]-> capture.p_l3_summary
+  codex-manual.manual -[calls]-> capture.p_token_estimator
+  codex-manual.manual -[calls]-> codex-manual.app_server
+  codex-manual.manual -[calls]-> codex-manual.diagnostics
+  codex-manual.manual -[calls]-> hosts.p_identity
+  codex-manual.manual -[calls]-> os-runtime.p_codex_runtime
+  codex-manual.manual -[calls]-> os-runtime.p_open_url
+  codex-manual.manual -[calls]-> os-runtime.p_project_path
+  codex-manual.manual -[calls]-> os-runtime.p_shell
+  codex-manual.manual -[calls]-> os-runtime.p_terminals
+  codex-manual.manual -[calls]-> projections.p_handoff_record
+  codex-manual.manual -[calls]-> storage.p_db
+  codex-manual.manual -[calls]-> storage.p_session_kind
+}
+
+views {
+  view codex_manual_function of codex-manual {
+    title 'codex-manual'
+    include *, * -> codex-manual, codex-manual -> *
+  }
+
+  dynamic view codex_manual_trim {
+    title 'Manual trim'
+    codex-manual.manual -> storage.p_db 'stored memory of the thread'
+    codex-manual.manual -> codex-manual.app_server 'read, resume, rollback and inject'
+  }
+
+  dynamic view codex_manual_handoff_start {
+    title 'Start a new Codex thread with the handoff'
+    codex-manual.manual -> projections.p_handoff_record 'handoff record'
+    codex-manual.manual -> codex-manual.app_server 'thread start and injected items'
+    codex-manual.manual -> os-runtime.p_open_url 'open the new thread'
+  }
+}

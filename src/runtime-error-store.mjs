@@ -22,6 +22,9 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { applyAndVerifyWindowsAcl, isWindows, runWindowsAclBatch, verifyWindowsAcl } from './os/windows-acl.mjs';
 import { appConfigRoot, appStateRoot } from './storage-roots.mjs';
+import { loadFlatMachine, nextState } from './flat-machine.mjs';
+
+const MACHINE = loadFlatMachine(new URL('./runtime-error-record.machine.json', import.meta.url));
 
 const require = createRequire(import.meta.url);
 const PACKAGE_VERSION = require('../package.json').version;
@@ -184,7 +187,7 @@ export function observeRuntimeError(input, options = {}) {
       existing.arch = normalizeArch(options.arch ?? hostArch());
       existing.count += 1;
       existing.last_seen = now;
-      existing.status = 'open';
+      existing.status = nextState(MACHINE, existing.status, 'RECORD');
       existing.resolved_at = null;
       existing.reason_code = null;
       existing.sequence = sequence;
@@ -195,7 +198,7 @@ export function observeRuntimeError(input, options = {}) {
         fingerprint, count: 1, first_seen: now, last_seen: now,
         state_schema_version: RUNTIME_ERROR_STATE_SCHEMA_VERSION,
         os: normalizePlatform(options.platform ?? hostPlatform()), arch: normalizeArch(options.arch ?? hostArch()),
-        status: 'open', resolved_at: null, reason_code: null, sequence,
+        status: MACHINE.initial, resolved_at: null, reason_code: null, sequence,
       });
     }
     if (input.context === undefined) {
@@ -234,7 +237,7 @@ export function resolveRuntimeError(fingerprint, options = {}) {
     if (record.status === 'resolved') return { status: 'resolved', sequence: record.sequence };
     const reasonCode = options.reasonCode ?? 'manual';
     if (!RESOLUTION_REASONS.has(reasonCode)) throw new TypeError('reasonCode が未登録です');
-    record.status = 'resolved';
+    record.status = nextState(MACHINE, record.status, 'RESOLVE');
     record.resolved_at = normalizeTimestamp(options.now);
     record.reason_code = reasonCode;
     record.sequence = nextSequence(store);
@@ -252,7 +255,7 @@ export function reopenRuntimeError(fingerprint, options = {}) {
     const record = store.records.find((candidate) => candidate.fingerprint === fingerprint);
     if (!record) return { status: 'not_found' };
     if (record.status === 'open') return { status: 'open', sequence: record.sequence };
-    record.status = 'open';
+    record.status = nextState(MACHINE, record.status, 'REOPEN');
     record.resolved_at = null;
     record.reason_code = null;
     record.sequence = nextSequence(store);
@@ -293,7 +296,7 @@ export function compactRuntimeErrors({
     store.records = store.records.filter((record) => {
       const acknowledged = record.sequence <= store.acknowledged_through;
       const expired = Date.parse(record.last_seen) <= cutoff;
-      return !(acknowledged && record.status === 'resolved' && expired);
+      return !(acknowledged && expired && nextState(MACHINE, record.status, 'COMPACT') === 'compacted');
     });
     writeStore(store, options, privateDirectory);
     return { status: 'compacted', removed: before - store.records.length };

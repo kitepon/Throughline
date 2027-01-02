@@ -1,0 +1,129 @@
+{
+  "id": "codex-auto-handoff",
+  "version": "1",
+  "initial": "requested",
+  "states": {
+    "requested": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Waiting for the source turn to stop.",
+      "on": {
+        "SOURCE_STOPPED": {
+          "target": "source_stopped"
+        },
+        "FAIL": {
+          "target": "failed"
+        },
+        "OUTCOME_UNKNOWN": {
+          "target": "unknown"
+        }
+      }
+    },
+    "source_stopped": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Waiting for the frozen memory.",
+      "on": {
+        "MEMORY_READY": {
+          "target": "memory_ready"
+        },
+        "FAIL": {
+          "target": "failed"
+        },
+        "OUTCOME_UNKNOWN": {
+          "target": "unknown"
+        }
+      }
+    },
+    "memory_ready": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Waiting for the successor task.",
+      "on": {
+        "TARGET_READY": {
+          "target": "target_ready"
+        },
+        "FAIL": {
+          "target": "failed"
+        },
+        "OUTCOME_UNKNOWN": {
+          "target": "unknown"
+        }
+      }
+    },
+    "target_ready": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Waiting to submit the continuation.",
+      "on": {
+        "SUBMITTED": {
+          "target": "submitted"
+        },
+        "FAIL": {
+          "target": "failed"
+        },
+        "OUTCOME_UNKNOWN": {
+          "target": "unknown"
+        }
+      }
+    },
+    "submitted": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Waiting for the successor to make progress.",
+      "on": {
+        "CONTINUED": {
+          "target": "continued"
+        },
+        "FAIL": {
+          "target": "failed"
+        },
+        "OUTCOME_UNKNOWN": {
+          "target": "unknown"
+        }
+      }
+    },
+    "continued": {
+      "type": "final"
+    },
+    "failed": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Stopped at a known point; ends only if resumed.",
+      "on": {
+        "RESUME_REQUESTED": {
+          "target": "requested"
+        },
+        "RESUME_SOURCE_STOPPED": {
+          "target": "source_stopped"
+        },
+        "RESUME_MEMORY_READY": {
+          "target": "memory_ready"
+        },
+        "RESUME_TARGET_READY": {
+          "target": "target_ready"
+        },
+        "RESUME_SUBMITTED": {
+          "target": "submitted"
+        }
+      }
+    },
+    "unknown": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "A mutation outcome is unknown; ends only if a resume observes the delivery.",
+      "on": {
+        "DELIVERY_OBSERVED": {
+          "target": "submitted"
+        }
+      }
+    }
+  }
+}

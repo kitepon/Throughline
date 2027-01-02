@@ -16,6 +16,9 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { dataRoot } from './storage-roots.mjs';
+import { loadFlatMachine, nextState } from './flat-machine.mjs';
+
+const MACHINE = loadFlatMachine(new URL('./l1-backend-recovery.machine.json', import.meta.url));
 
 export const L1_BACKEND_RECOVERY_SCHEMA = 'throughline.l1_backend_recovery.v1';
 export const L1_BACKEND_UNRECOVERED_MS = 24 * 60 * 60 * 1000;
@@ -38,6 +41,12 @@ function read(path) {
   }
 }
 
+function stateOf(record) {
+  if (!record) return MACHINE.initial;
+  if (record.first_failure_at === null) return 'pending_resolve';
+  return record.reported ? 'reported' : 'failing';
+}
+
 function write(path, state) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const temporary = `${path}.${randomUUID()}.tmp`;
@@ -57,8 +66,10 @@ export function noteL1BackendFailure({ home, now = Date.now() } = {}) {
     const previous = read(path);
     const firstFailureAt = previous?.first_failure_at ?? now;
     const unrecovered = now - firstFailureAt >= L1_BACKEND_UNRECOVERED_MS;
+    const from = stateOf(previous);
+    const event = from !== 'failing' ? 'FAILURE' : unrecovered ? 'FAILURE_OVER_24H' : 'FAILURE_UNDER_24H';
     write(path, { first_failure_at: firstFailureAt, last_failure_at: now,
-      reported: Boolean(previous?.reported) || unrecovered });
+      reported: nextState(MACHINE, from, event) === 'reported' });
     return { unrecovered, firstFailureAt };
   } catch (error) {
     process.stderr.write(`[l1-backend-recovery] ${error.message}\n`);
@@ -80,7 +91,7 @@ export function noteL1BackendSuccess({ home, resolve } = {}) {
   try {
     const previous = read(path);
     if (!previous?.reported) {
-      rmSync(path, { force: true });
+      if (nextState(MACHINE, stateOf(previous), 'SUCCESS') === 'healthy') rmSync(path, { force: true });
       return { recovered: true, reported: false, resolved: 'not_needed' };
     }
     let outcome;
@@ -89,7 +100,8 @@ export function noteL1BackendSuccess({ home, resolve } = {}) {
     } catch (error) {
       process.stderr.write(`[l1-backend-recovery] ${error.message}\n`);
     }
-    if (outcome?.status === 'recorded' || outcome?.status === 'disabled') {
+    const resolved = outcome?.status === 'recorded' || outcome?.status === 'disabled';
+    if (nextState(MACHINE, stateOf(previous), resolved ? 'RESOLVE_OK' : 'RESOLVE_UNAVAILABLE') === 'healthy') {
       rmSync(path, { force: true });
       return { recovered: true, reported: true, resolved: outcome.status };
     }

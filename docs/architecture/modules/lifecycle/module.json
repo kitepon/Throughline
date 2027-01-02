@@ -1,0 +1,17 @@
+{
+  "owner": "リヴァリン",
+  "botId": "bot-220e0f1b",
+  "external": false,
+  "source": [
+    "src/cli/install.mjs",
+    "src/cli/harness-entries.mjs",
+    "src/cli/doctor.mjs",
+    "src/cli/status.mjs",
+    "src/cli/factory-diagnostics.mjs",
+    "src/factory-diagnostics.mjs",
+    "src/state-file.mjs",
+    "src/token-monitor.mjs",
+    "src/vscode-task.mjs",
+    "src/cli/self-update.mjs"
+  ]
+}

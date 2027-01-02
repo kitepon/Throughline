@@ -1,0 +1,44 @@
+{
+  "id": "runtime-error-record",
+  "version": "1",
+  "initial": "open",
+  "states": {
+    "open": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "The error is unresolved; ends when it is resolved.",
+      "on": {
+        "RECORD": {
+          "target": "open"
+        },
+        "RESOLVE": {
+          "target": "resolved"
+        }
+      }
+    },
+    "resolved": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Resolved; ends when it recurs, is reopened or is compacted.",
+      "on": {
+        "RESOLVE": {
+          "target": "resolved"
+        },
+        "REOPEN": {
+          "target": "open"
+        },
+        "RECORD": {
+          "target": "open"
+        },
+        "COMPACT": {
+          "target": "compacted"
+        }
+      }
+    },
+    "compacted": {
+      "type": "final"
+    }
+  }
+}

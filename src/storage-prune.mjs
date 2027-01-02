@@ -12,10 +12,13 @@ import { BATON_TTL_MS } from './baton.mjs';
 import { DETAIL_KIND_VALUES } from './constants.mjs';
 import { CURRENT_VERSION, WAL_SIZE_LIMIT_BYTES, isSqliteBusy, openReadOnlyDb, settleFirstRead } from './db.mjs';
 import { applyAndVerifyWindowsAcl, isWindows, verifyWindowsAcl } from './os/windows-acl.mjs';
+import { loadFlatMachine, nextState } from './flat-machine.mjs';
 import { ensurePrivateFile } from './private-fs.mjs';
 import { STALE_DELETE_MS } from './state-file.mjs';
 import { upsertPruneWatermark } from './storage-prune-watermark.mjs';
 import { dataRoot, storageLocations } from './storage-roots.mjs';
+
+const MACHINE = loadFlatMachine(new URL('./storage-prune.machine.json', import.meta.url));
 
 export const STORAGE_PRUNE_SCHEMA = 'throughline.storage_prune.v1';
 export const MAX_RETENTION_DAYS = 36_500;
@@ -454,6 +457,8 @@ export async function pruneStorage({
   const watermark = { cutoffMs, prunedAt: now, days };
   let vacuumed = false;
   let interrupted = false;
+  let state = MACHINE.initial;
+  const step = (event) => { state = nextState(MACHINE, state, event) ?? state; };
   const interrupt = () => { interrupted = true; };
   const signals = dryRun ? [] : ['SIGTERM', 'SIGINT'];
   for (const signal of signals) process.on(signal, interrupt);
@@ -463,7 +468,9 @@ export async function pruneStorage({
     if (interrupted) throw new StoragePruneError('THROUGHLINE_INTERRUPTED', 'storage prune interrupted');
   };
   try {
+    step('START');
     const found = targets(root);
+    step('INSPECTED');
     const bytesBefore = storeBytes(found);
     if (!dryRun && found.length > 0) sweepTemp(join(root, 'vacuum-tmp'), now);
     for (const target of found) {
@@ -475,9 +482,13 @@ export async function pruneStorage({
       }
       await checkpoint();
       const db = openForPrune(target.path);
+      step('OPEN');
       try {
         const shape = shapeOf(db);
-        if (!shape.tables.has('sessions')) continue;
+        if (!shape.tables.has('sessions')) {
+          step('NOTHING_TO_PRUNE');
+          continue;
+        }
         const { expired, orphans } = plan(db, shape, scope, target);
         let removed = 0;
         const add = (done) => {
@@ -490,26 +501,34 @@ export async function pruneStorage({
           await hooks.beforeBatch?.({ path: target.path, ids });
           await checkpoint();
           add(deleteBatch(db, shape, scope, target, ids, watermark));
+          step('BATCH_COMMIT');
           db.prepare('PRAGMA wal_checkpoint(PASSIVE)').get();
         }
         add(deleteLeftovers(db, shape, scope, target, orphans, watermark));
+        step('PRUNED');
         if (removed > 0 || db.prepare('PRAGMA freelist_count').get().freelist_count > 0) {
           await hooks.beforeVacuum?.({ path: target.path });
           await checkpoint();
+          step('VACUUM_START');
           vacuum(db, target, root, statfs);
+          step('VACUUM_OK');
           vacuumed = true;
+        } else {
+          step('NO_VACUUM_NEEDED');
         }
       } finally {
         db.close();
       }
     }
     const bytesAfter = dryRun ? bytesBefore : storeBytes(found);
+    step('DONE');
     return {
-      schema: STORAGE_PRUNE_SCHEMA, status: 'complete', source: storageLocations(env).source, dryRun, days,
+      schema: STORAGE_PRUNE_SCHEMA, status: state, source: storageLocations(env).source, dryRun, days,
       cutoffIso: new Date(cutoffMs).toISOString(), pruned, bytesBefore, bytesAfter,
       reclaimedBytes: dryRun ? 0 : Math.max(0, bytesBefore - bytesAfter), vacuumed,
     };
   } catch (error) {
+    step(error?.code === 'THROUGHLINE_INTERRUPTED' ? 'INTERRUPT' : 'ERROR');
     if (error instanceof StoragePruneError) throw error;
     if (isSqliteBusy(error)) throw new StoragePruneError('THROUGHLINE_DB_BUSY', 'the store stayed locked');
     throw new StoragePruneError('THROUGHLINE_STORAGE_PRUNE_FAILED', String(error?.message ?? error));

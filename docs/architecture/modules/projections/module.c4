@@ -1,0 +1,81 @@
+model {
+  projections = module 'projections' {
+    description 'Reads the stored memory and returns it as handoff records, recall, observer and context answers.'
+
+    p_handoff_record = port 'handoff record' { metadata { entry 'src/handoff-record.mjs' } }
+    p_resume_context = port 'resume context' { metadata { entry 'src/resume-context.mjs' } }
+    p_detail = port 'detail' { metadata { entry 'src/sc-detail.mjs' } }
+    p_handoff_context_cli = port 'handoff context cli' { metadata { entry 'src/cli/handoff-context.mjs' } }
+    p_handoff_preview_cli = port 'handoff preview cli' { metadata { entry 'src/cli/handoff-preview.mjs' } }
+    p_latest_session_cli = port 'latest session cli' { metadata { entry 'src/cli/latest-session.mjs' } }
+    p_recall_cli = port 'recall cli' { metadata { entry 'src/cli/recall.mjs' } }
+    p_remote_context_cli = port 'remote context cli' { metadata { entry 'src/cli/remote-context.mjs' } }
+    p_auditor_context = port 'auditor context' { metadata { entry ['src/auditor-context.mjs', 'src/cli/auditor-context.mjs'] } }
+    p_caveat_context = port 'caveat context' { metadata { entry 'src/cli/caveat-context.mjs' } }
+    p_room_context = port 'room context' { metadata { entry 'src/cli/room-context.mjs' } }
+    p_observer_read_cli = port 'observer read cli' { metadata { entry 'src/cli/observer-read.mjs' } }
+    p_observer_wait_cli = port 'observer wait cli' { metadata { entry 'src/cli/observer-wait.mjs' } }
+    p_observer_check_cli = port 'observer check cli' { metadata { entry 'src/cli/observer-check.mjs' } }
+
+    memory_views = part 'memory views' { metadata { source ['src/handoff-record.mjs', 'src/resume-context.mjs', 'src/sc-detail.mjs', 'src/cli/handoff-context.mjs', 'src/cli/handoff-preview.mjs', 'src/cli/latest-session.mjs', 'src/cli/recall.mjs', 'src/cli/remote-context.mjs'] } }
+    external_context = part 'external context' { metadata { source ['src/auditor-context.mjs', 'src/caveat-context.mjs', 'src/room-context.mjs', 'src/cli/auditor-context.mjs', 'src/cli/caveat-context.mjs', 'src/cli/room-context.mjs'] } }
+    observer = part 'observer' { metadata { source ['src/observer-turn-feed.mjs', 'src/observer-turn-wait.mjs', 'src/observer-cancellation.mjs', 'src/observer-check.mjs', 'src/cli/observer-read.mjs', 'src/cli/observer-wait.mjs', 'src/cli/observer-check.mjs'] } }
+  }
+
+  projections.external_context -[calls]-> capture.p_body_digest
+  projections.external_context -[calls]-> capture.p_codex_capture
+  projections.external_context -[calls]-> capture.p_transcript
+  projections.external_context -[calls]-> hosts.p_identity
+  projections.external_context -[calls]-> os-runtime.p_project_path
+  projections.external_context -[calls]-> os-runtime.p_storage_roots
+  projections.external_context -[calls]-> storage.p_db
+  projections.external_context -[calls]-> storage.p_session_kind
+  projections.memory_views -[calls]-> capture.p_l3_summary
+  projections.memory_views -[calls]-> capture.p_remote_ingest
+  projections.memory_views -[calls]-> capture.p_transcript
+  projections.memory_views -[calls]-> codex-manual.p_codex_handoff
+  projections.memory_views -[calls]-> continuation.p_claude_forward
+  projections.memory_views -[calls]-> hosts.p_identity
+  projections.memory_views -[calls]-> os-runtime.p_env_constants
+  projections.memory_views -[calls]-> os-runtime.p_project_path
+  projections.memory_views -[calls]-> os-runtime.p_storage_roots
+  projections.memory_views -[calls]-> storage.p_db
+  projections.memory_views -[calls]-> storage.p_session_kind
+  projections.observer -[calls]-> capture.p_body_digest
+  projections.observer -[calls]-> capture.p_codex_capture
+  projections.observer -[calls]-> capture.p_codex_threads
+  projections.observer -[calls]-> capture.p_receipts
+  projections.observer -[calls]-> capture.p_turn_start
+  projections.observer -[calls]-> hosts.p_identity
+  projections.observer -[calls]-> os-runtime.p_flat_machine
+  projections.observer -[calls]-> os-runtime.p_logging
+  projections.observer -[calls]-> os-runtime.p_storage_roots
+  projections.observer -[calls]-> projections.external_context
+  projections.observer -[calls]-> storage.p_session_kind
+}
+
+views {
+  view projections_function of projections {
+    title 'projections'
+    include *, * -> projections, projections -> *
+  }
+
+  dynamic view projections_handoff_context {
+    title 'handoff-context and resume context'
+    projections.memory_views -> storage.p_db 'read the stored rows'
+    projections.memory_views -> capture.p_l3_summary 'summarise tool details'
+  }
+
+  dynamic view projections_observer_check {
+    title 'observer-check'
+    projections.observer -> capture.p_codex_capture 'read the sources of each project'
+    projections.observer -> capture.p_codex_threads 'find the threads'
+    projections.observer -> capture.p_body_digest 'digest of what changed'
+  }
+
+  dynamic view projections_observer_wait {
+    title 'observer-wait'
+    projections.observer -> capture.p_codex_capture 'read turns since the token'
+    projections.observer -> capture.p_receipts 'receipts of completed turns'
+  }
+}

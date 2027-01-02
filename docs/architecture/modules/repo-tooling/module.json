@@ -1,0 +1,21 @@
+{
+  "owner": "リヴァリン",
+  "botId": "bot-220e0f1b",
+  "external": false,
+  "source": [
+    ".github/render-og.mjs",
+    "evidence/codex-auto-continuation/2026-10-03-integrated-probe-source.mjs",
+    "evidence/codex-auto-continuation/2026-10-03-probe-source.mjs",
+    "scripts/markdown-link-targets.mjs",
+    "scripts/product-ci-plan.mjs",
+    "scripts/run-product-ci-tests.mjs",
+    "scripts/test.mjs",
+    "scripts/verify-docs.mjs",
+    "scripts/verify-pack-markdown-links.mjs",
+    "scripts/verify-release-commit.mjs",
+    "src/completed-turn-receipts-test-fixture.mjs",
+    "src/os/windows-acl-test-helper.mjs",
+    "src/test-env.mjs",
+    "src/test-temp-dir.mjs"
+  ]
+}

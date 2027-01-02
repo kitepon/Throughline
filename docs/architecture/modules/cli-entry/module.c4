@@ -1,0 +1,78 @@
+model {
+  cli-entry = module 'cli-entry' {
+    description 'Dispatches throughline command line arguments to the command that does the work.'
+    metadata { stateless 'Pure argv dispatch and option guard; owns no durable or in-memory state.' }
+
+    p_cli = port 'cli' { metadata { entry 'bin/throughline.mjs' } }
+    p_arg_guard = port 'arg guard' { metadata { entry 'src/cli/arg-guard.mjs' } }
+
+    dispatch = part 'dispatch' { metadata { source ['bin/throughline.mjs'] } }
+    guard = part 'guard' { metadata { source ['src/cli/arg-guard.mjs'] } }
+  }
+
+  cli-entry.dispatch -[calls]-> capture.p_codex_capture_cli
+  cli-entry.dispatch -[calls]-> capture.p_codex_hook_cli
+  cli-entry.dispatch -[calls]-> capture.p_codex_summarize_cli
+  cli-entry.dispatch -[calls]-> capture.p_l1_worker_cli
+  cli-entry.dispatch -[calls]-> capture.p_recursion_guard
+  cli-entry.dispatch -[calls]-> capture.p_turn_ingest
+  cli-entry.dispatch -[calls]-> capture.p_turn_processor
+  cli-entry.dispatch -[calls]-> cli-entry.guard
+  cli-entry.dispatch -[calls]-> codex-manual.p_codex_diagnostics_cli
+  cli-entry.dispatch -[calls]-> codex-manual.p_codex_handoff_start_cli
+  cli-entry.dispatch -[calls]-> codex-manual.p_codex_resume_cli
+  cli-entry.dispatch -[calls]-> codex-manual.p_codex_threads_cli
+  cli-entry.dispatch -[calls]-> codex-manual.p_trim_cli
+  cli-entry.dispatch -[calls]-> continuation.p_auto_handoff_cli
+  cli-entry.dispatch -[calls]-> continuation.p_claude_forward_wait
+  cli-entry.dispatch -[calls]-> continuation.p_claude_pre_compact
+  cli-entry.dispatch -[calls]-> continuation.p_claude_pre_tool_use
+  cli-entry.dispatch -[calls]-> continuation.p_grok_continue_cli
+  cli-entry.dispatch -[calls]-> continuation.p_prompt_submit
+  cli-entry.dispatch -[calls]-> continuation.p_session_start
+  cli-entry.dispatch -[calls]-> hosts.p_antigravity_cli
+  cli-entry.dispatch -[calls]-> lifecycle.p_doctor_cli
+  cli-entry.dispatch -[calls]-> lifecycle.p_factory_diagnostics_cli
+  cli-entry.dispatch -[calls]-> lifecycle.p_harness_entries_cli
+  cli-entry.dispatch -[calls]-> lifecycle.p_install_cli
+  cli-entry.dispatch -[calls]-> lifecycle.p_monitor
+  cli-entry.dispatch -[calls]-> lifecycle.p_self_update_cli
+  cli-entry.dispatch -[calls]-> lifecycle.p_status_cli
+  cli-entry.dispatch -[calls]-> os-runtime.p_logging
+  cli-entry.dispatch -[calls]-> projections.p_auditor_context
+  cli-entry.dispatch -[calls]-> projections.p_caveat_context
+  cli-entry.dispatch -[calls]-> projections.p_detail
+  cli-entry.dispatch -[calls]-> projections.p_handoff_context_cli
+  cli-entry.dispatch -[calls]-> projections.p_handoff_preview_cli
+  cli-entry.dispatch -[calls]-> projections.p_latest_session_cli
+  cli-entry.dispatch -[calls]-> projections.p_observer_check_cli
+  cli-entry.dispatch -[calls]-> projections.p_observer_read_cli
+  cli-entry.dispatch -[calls]-> projections.p_observer_wait_cli
+  cli-entry.dispatch -[calls]-> projections.p_recall_cli
+  cli-entry.dispatch -[calls]-> projections.p_remote_context_cli
+  cli-entry.dispatch -[calls]-> projections.p_room_context
+  cli-entry.dispatch -[calls]-> runtime-errors.p_cli
+  cli-entry.dispatch -[calls]-> runtime-errors.p_report_trigger
+  cli-entry.dispatch -[calls]-> runtime-errors.p_store
+  cli-entry.dispatch -[calls]-> storage.p_migrate_cli
+  cli-entry.dispatch -[calls]-> storage.p_storage_cli
+}
+
+views {
+  view cli_entry_function of cli-entry {
+    title 'cli-entry'
+    include *, * -> cli-entry, cli-entry -> *
+  }
+
+  dynamic view cli_entry_dispatch {
+    title 'Hook and command dispatch'
+    cli-entry.dispatch -> cli-entry.guard 'reject --help on mutating commands'
+    cli-entry.dispatch -> capture.p_recursion_guard 'stop an L1 child hook from recursing'
+    cli-entry.dispatch -> runtime-errors.p_report_trigger 'best-effort report trigger for hook commands'
+    cli-entry.dispatch -> continuation.p_session_start 'session-start payload'
+    cli-entry.dispatch -> capture.p_turn_processor 'process-turn (Stop hook)'
+    cli-entry.dispatch -> storage.p_storage_cli 'storage subcommand'
+    cli-entry.dispatch -> os-runtime.p_logging 'hook failure log, then rethrow'
+    cli-entry.dispatch -> runtime-errors.p_store 'fixed runtime error code for the failed hook'
+  }
+}

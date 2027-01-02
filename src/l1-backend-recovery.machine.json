@@ -1,0 +1,72 @@
+{
+  "id": "l1-backend-recovery",
+  "version": "1",
+  "initial": "healthy",
+  "states": {
+    "healthy": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "No failure is recorded; ends at a summarizer failure.",
+      "on": {
+        "FAILURE": {
+          "target": "failing"
+        },
+        "SUCCESS": {
+          "target": "healthy"
+        }
+      }
+    },
+    "failing": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Failing for under 24 hours; ends at a success or when 24 hours pass.",
+      "on": {
+        "FAILURE_UNDER_24H": {
+          "target": "failing"
+        },
+        "FAILURE_OVER_24H": {
+          "target": "reported"
+        },
+        "SUCCESS": {
+          "target": "healthy"
+        }
+      }
+    },
+    "reported": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Counted as a runtime error; ends when a success resolves it.",
+      "on": {
+        "FAILURE": {
+          "target": "reported"
+        },
+        "RESOLVE_OK": {
+          "target": "healthy"
+        },
+        "RESOLVE_UNAVAILABLE": {
+          "target": "pending_resolve"
+        }
+      }
+    },
+    "pending_resolve": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Recovered but the resolution was not saved; ends when a later success saves it or a failure returns.",
+      "on": {
+        "FAILURE": {
+          "target": "reported"
+        },
+        "RESOLVE_OK": {
+          "target": "healthy"
+        },
+        "RESOLVE_UNAVAILABLE": {
+          "target": "pending_resolve"
+        }
+      }
+    }
+  }
+}

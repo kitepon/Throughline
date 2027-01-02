@@ -2,6 +2,10 @@
  * Re-insertion watermark of `storage prune` (ADR 0091): writers do not bring back a turn older than it.
  * A database that was never pruned has no table, and every reader returns "no watermark".
  */
+import { loadFlatMachine, nextState } from './flat-machine.mjs';
+
+const MACHINE = loadFlatMachine(new URL('./storage-prune-watermark.machine.json', import.meta.url));
+
 const hasTable = (db) => Boolean(db.prepare(
   "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'storage_prune_state'").get());
 
@@ -13,6 +17,8 @@ export function readPruneWatermark(db) {
 
 /** The caller holds the write transaction. The watermark never moves back. */
 export function upsertPruneWatermark(db, { cutoffMs, prunedAt, days }) {
+  const from = hasTable(db) ? 'active' : MACHINE.initial;
+  if (nextState(MACHINE, from, from === 'active' ? 'ADVANCE' : 'SET') !== 'active') return;
   db.exec(`CREATE TABLE IF NOT EXISTS storage_prune_state (
     id INTEGER PRIMARY KEY CHECK (id = 1), cutoff_ms INTEGER NOT NULL, pruned_at INTEGER NOT NULL, days INTEGER NOT NULL)`);
   db.prepare(`INSERT INTO storage_prune_state (id, cutoff_ms, pruned_at, days) VALUES (1, ?, ?, ?)

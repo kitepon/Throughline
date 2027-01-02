@@ -4,7 +4,12 @@
  */
 
 import { isAbsolute, join } from 'node:path';
+import { loadFlatMachine, nextState } from './flat-machine.mjs';
 import { isSameProjectOrDescendant } from './project-path.mjs';
+
+const MACHINE = loadFlatMachine(new URL('./session-kind.machine.json', import.meta.url));
+const FORK = nextState(MACHINE, MACHINE.initial, 'MARK_FORK');
+const CLONE = nextState(MACHINE, MACHINE.initial, 'MARK_CLONE');
 
 /** read-only open は移行しないので、旧 DB には列が無い。その時は全行 main。 */
 function sessionColumns(db) {
@@ -123,12 +128,12 @@ export function resolveCloneIdentity(db, sessionId, env) {
 export function markForkSession(db, sessionId, { forkId = null, parentSessionId = null } = {}) {
   const changed = db
     .prepare(
-      `UPDATE sessions SET session_kind = 'fork', fork_id = ?, fork_parent_session_id = ?
+      `UPDATE sessions SET session_kind = ?, fork_id = ?, fork_parent_session_id = ?
        WHERE session_id = ?
          AND (session_kind = 'fork'
            OR (session_kind IS NULL AND NOT EXISTS (SELECT 1 FROM bodies WHERE session_id = ?)))`,
     )
-    .run(forkId, parentSessionId, sessionId, sessionId).changes;
+    .run(FORK, forkId, parentSessionId, sessionId, sessionId).changes;
   if (changed > 0) return 'marked';
   return db.prepare('SELECT 1 FROM sessions WHERE session_id = ?').get(sessionId) ? 'main_records_exist' : 'session_missing';
 }
@@ -140,12 +145,12 @@ export function markForkSession(db, sessionId, { forkId = null, parentSessionId 
 export function markCloneSession(db, sessionId, { cloneId, projectPath }) {
   const changed = db
     .prepare(
-      `UPDATE sessions SET session_kind = 'clone', clone_id = ?, project_path = ?
+      `UPDATE sessions SET session_kind = ?, clone_id = ?, project_path = ?
        WHERE session_id = ?
          AND ((session_kind = 'clone' AND clone_id = ?)
            OR (session_kind IS NULL AND NOT EXISTS (SELECT 1 FROM bodies WHERE session_id = ?)))`,
     )
-    .run(cloneId, projectPath, sessionId, cloneId, sessionId).changes;
+    .run(CLONE, cloneId, projectPath, sessionId, cloneId, sessionId).changes;
   if (changed > 0) return 'marked';
   const kind = db.prepare('SELECT session_kind FROM sessions WHERE session_id = ?').get(sessionId);
   if (!kind) return 'session_missing';

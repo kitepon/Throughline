@@ -1,0 +1,59 @@
+model {
+  runtime-errors = module 'runtime-errors' {
+    description 'Collects runtime error codes and reports them when the user has turned it on.'
+
+    p_store = port 'store' { metadata { entry 'src/runtime-error-store.mjs' } }
+    p_report_trigger = port 'report trigger' { metadata { entry 'src/runtime-error-report-trigger.mjs' } }
+    p_cli = port 'cli' { metadata { entry 'src/cli/runtime-errors.mjs' } }
+
+    store = part 'store' { metadata { source ['src/runtime-error-store.mjs', 'src/runtime-error-context.mjs'] } }
+    observer = part 'observer' { metadata { source ['src/runtime-error-observer.mjs'] } }
+    report = part 'report' { metadata { source ['src/runtime-error-report.mjs'] } }
+    trigger = part 'trigger' { metadata { source ['src/runtime-error-report-trigger.mjs'] } }
+    cli = part 'cli' { metadata { source ['src/cli/runtime-errors.mjs'] } }
+    runtime_error_store = store 'runtime-errors.json and collection config'
+    runtime_error_report_state = store 'report config and ack state'
+  }
+
+  runtime-errors.cli -[calls]-> runtime-errors.report
+  runtime-errors.cli -[calls]-> runtime-errors.store
+  runtime-errors.observer -[calls]-> runtime-errors.store
+  runtime-errors.report -[calls]-> os-runtime.p_windows_acl
+  runtime-errors.report -[calls]-> runtime-errors.store
+  runtime-errors.report -[calls]-> runtime-errors.trigger
+  runtime-errors.store -[calls]-> os-runtime.p_flat_machine
+  runtime-errors.store -[calls]-> os-runtime.p_storage_roots
+  runtime-errors.store -[calls]-> os-runtime.p_windows_acl
+  runtime-errors.trigger -[calls]-> os-runtime.p_logging
+  runtime-errors.trigger -[calls]-> os-runtime.p_storage_roots
+  runtime-errors.store -[wire]-> runtime-errors.observer 'node observer' { metadata { caller 'src/runtime-error-store.mjs#recordRuntimeErrorBestEffort' callee 'src/runtime-error-observer.mjs' } }
+  runtime-errors.trigger -[wire]-> runtime-errors.cli 'detached report worker' { metadata { caller 'src/runtime-error-report-trigger.mjs#triggerRuntimeErrorReportBestEffort' callee 'src/cli/runtime-errors.mjs' } }
+  runtime-errors.report -[wire]-> system.p_programs 'sign_command' { metadata { caller 'src/runtime-error-report.mjs#runSignCommand' } }
+  runtime-errors.report -[wire]-> system.p_internet 'HTTPS report receiver' { metadata { caller 'src/runtime-error-report.mjs#sendPendingRecords' } }
+  runtime-errors.store -[writes]-> runtime-errors.runtime_error_store { metadata { caller 'src/runtime-error-store.mjs#writeStore' } }
+  runtime-errors.report -[writes]-> runtime-errors.runtime_error_report_state { metadata { caller 'src/runtime-error-report.mjs#updateState' } }
+}
+
+views {
+  view runtime_errors_function of runtime-errors {
+    title 'runtime-errors'
+    include *, * -> runtime-errors, runtime-errors -> *
+  }
+
+  dynamic view runtime_errors_record {
+    title 'Record a runtime error code'
+    runtime-errors.store -> runtime-errors.observer 'code to a child process'
+    runtime-errors.observer -> runtime-errors.store 'observe or resolve'
+    runtime-errors.store -> runtime-errors.runtime_error_store 'record'
+  }
+
+  dynamic view runtime_errors_report {
+    title 'Send the report'
+    runtime-errors.trigger -> runtime-errors.cli 'detached report worker'
+    runtime-errors.cli -> runtime-errors.report 'report'
+    runtime-errors.report -> runtime-errors.store 'snapshot of unsent records'
+    runtime-errors.report -> system.p_programs 'sign with sign_command'
+    runtime-errors.report -> system.p_internet 'send to the report receiver'
+    runtime-errors.report -> runtime-errors.runtime_error_report_state 'acknowledged position'
+  }
+}

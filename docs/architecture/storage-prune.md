@@ -4,25 +4,7 @@ Opt-in removal of finished sessions older than N days, then `VACUUM`. Contract a
 
 ## Function diagram
 
-```mermaid
-flowchart LR
-  Caller["BellTeam Scheduler (UID 1000)\nor standalone user"] --> CLI["bin/throughline.mjs\nstorage prune"]
-  CLI --> StorageCLI["src/cli/storage.mjs\nparseArgs / run"]
-  StorageCLI --> Roots["src/storage-roots.mjs\ndataRoot / storageLocations"]
-  StorageCLI --> Prune["src/storage-prune.mjs\npruneStorage"]
-  Prune --> Watermark["src/storage-prune-watermark.mjs\nreadPruneWatermark / upsertPruneWatermark / hasPreWatermarkTurn"]
-  Prune --> StateRO["read-only state/*.json &\nclaude-auto-handoff/*.json scan\n(never mutates)"]
-  Prune --> DBs[("throughline.db &\nremote-transcripts/*.sqlite")]
-  Prune --> VacTmp["dataRoot()/vacuum-tmp/<pid>-<uuid>\n(SQLITE_TMPDIR)"]
-  W1["src/turn-backfill.mjs\nbackfillBodies / backfillRewritableTranscript"] --> Watermark
-  W1b["src/turn-processor.mjs\nwaitForClaudeStopTranscriptFlush / processStop"] --> Watermark
-  W2["src/detail-backfill.mjs\nbackfillDetails"] --> Watermark
-  W3["src/hosts/antigravity.mjs\ncaptureAntigravityStop / recaptureAntigravity"] --> Watermark
-  W4["src/codex-capture.mjs\ncaptureParsedRollout"] --> Watermark
-  W5["src/remote-ingest.mjs\ningestRemoteTurns / ingestRemoteTranscript"] --> Watermark
-  W6["src/turn-ingest.mjs\ningestTurns"] --> Watermark
-  W5 --> Meta["remote_transcript_meta\n(same BEGIN IMMEDIATE)"]
-```
+Diagram: run `diagrams show storage_prune_flow`.
 
 | Module / symbol | Role | Boundary |
 | --- | --- | --- |
@@ -35,24 +17,7 @@ flowchart LR
 
 ## Data-flow diagram
 
-```mermaid
-flowchart LR
-  Settings["BellTeam Settings > 古いデータ\n(default 7d / never)"] --> Runner["createThroughlineRunner\nUID 1000, THROUGHLINE_HOME"]
-  Runner -->|"storage prune --days N [--dry-run] --json"| Parse["parseArgs\n(1..36500)"]
-  Parse --> Discover["Discover existing DBs:\nremote-transcripts/*.sqlite (size asc)\nthen throughline.db"]
-  StateFiles[("dataRoot()/state/*.json\n(read-only)")] --> Protect["Protected-session set\n(9 rules + merged_into closure)"]
-  Discover --> Protect
-  Protect -->|"dryRun: true"| Count["Read-only counts"]
-  Protect -->|"dryRun: false\nbatches of 50"| BatchTx["BEGIN IMMEDIATE:\nre-verify + DELETE +\nupsertPruneWatermark"]
-  BatchTx --> DBStore[("SQLite DBs +\nstorage_prune_state")]
-  BatchTx --> FreeCheck{"statfsSync(dir)\n>= 2.2*live + 64MiB?"}
-  FreeCheck -->|no| ErrSpace["THROUGHLINE_INSUFFICIENT_SPACE\n(deletes & watermark kept)"]
-  FreeCheck -->|yes| Vac["SQLITE_TMPDIR=vacuum-tmp/<run>\nVACUUM + wal_checkpoint(TRUNCATE)"]
-  Vac --> DBStore
-  Count --> Out["stdout JSON\nthroughline.storage_prune.v1"]
-  Vac --> Out
-  ErrSpace --> Out
-```
+Diagram: run `diagrams show storage_prune_flow`.
 
 | From -> To | Data / owner | Commit / recovery |
 | --- | --- | --- |
@@ -66,41 +31,11 @@ flowchart LR
 
 ### Run lifecycle
 
-| State | Event | Next State | Saved / External Effect |
-| --- | --- | --- | --- |
-| `idle` | Invalid CLI args | `failed(THROUGHLINE_INVALID_ARGS)` | Exit `2`, nothing opened or created |
-| `idle` | Valid args, no DBs exist | `complete` | Exit `0`, zeros, `vacuumed: false`, nothing created |
-| `idle` | Valid args, `--dry-run` | `inspecting` | Read-only open, exact counts, no `vacuum-tmp` |
-| `inspecting` | All DBs counted | `complete` | Exit `0`, `reclaimedBytes: 0`, `vacuumed: false` |
-| `idle` | Valid args, live run | `validating` | Install `SIGTERM`/`SIGINT` listeners; check safety & `user_version` |
-| `validating` | Unsafe path / wrong uid / symlink / ACL fail | `failed(THROUGHLINE_STORE_UNSAFE)` | Exit `1`, listeners removed, DB untouched |
-| `validating` | `user_version > CURRENT_VERSION` | `failed(THROUGHLINE_FUTURE_SCHEMA)` | Exit `1`, listeners removed, DB untouched |
-| `validating` | All checks pass | `pruning_db` | Process remote DBs (size asc), then `throughline.db` |
-| `pruning_db` | Batch committed (<=50 sessions) | `pruning_db` | Rows + watermark durable; `wal_checkpoint(PASSIVE)` |
-| `pruning_db` | Lock timeout >30s | `failed(THROUGHLINE_DB_BUSY)` | Current batch rolled back; prior batches durable |
-| `pruning_db` | `SIGTERM`/`SIGINT` between batches | `failed(THROUGHLINE_INTERRUPTED)` | Prior batches durable; close DB, remove `vacuum-tmp` & listeners |
-| `pruning_db` | All batches & orphan pass done, `deleted == 0 && freelist == 0` | `next_db_or_complete` | Skip `VACUUM` for this DB |
-| `pruning_db` | All batches done, `deleted > 0 \|\| freelist > 0` | `checking_vacuum` | `wal_checkpoint(TRUNCATE)` (best-effort), compute `liveBytes` |
-| `checking_vacuum` | `SIGTERM`/`SIGINT` received | `failed(THROUGHLINE_INTERRUPTED)` | Deletes & watermark durable; `freelist > 0` triggers `VACUUM` next run |
-| `checking_vacuum` | `availableBytes < requiredBytes` | `failed(THROUGHLINE_INSUFFICIENT_SPACE)` | Exit `1` with `requiredBytes`/`availableBytes`; deletes & watermark durable |
-| `checking_vacuum` | Sufficient free space | `vacuuming` | Set `SQLITE_TMPDIR` to `vacuum-tmp/<runId>`, run `VACUUM` |
-| `vacuuming` | `VACUUM` ok | `next_db_or_complete` | `wal_checkpoint(TRUNCATE)` (5× 50ms retry), restore env, remove `vacuum-tmp/<runId>`, `ensurePrivateFile` (+ Windows `verifyWindowsAcl` on remote DBs only) |
-| `vacuuming` | Error | `failed(THROUGHLINE_STORAGE_PRUNE_FAILED)` | Restore env, remove `vacuum-tmp/<runId>`, prior deletes durable |
-| `next_db_or_complete` | More DBs remain | `pruning_db` | Move to next DB (smallest remaining remote, then main) |
-| `next_db_or_complete` | No DBs remain | `complete` | Remove listeners & `vacuum-tmp/<runId>`, emit JSON, exit `0` |
-| `any_running` | `SIGKILL` / power loss | `idle` *(next invocation)* | Committed batches + watermark remain intact; uncommitted batch rolled back by SQLite; `freelist > 0` self-heals `VACUUM` and stale `vacuum-tmp/*` >24h swept next run |
+State machine: [storage-prune.machine.json](../../src/storage-prune.machine.json). After `SIGKILL` or power loss, committed batches and the watermark stay and SQLite rolls back the open batch; the next run compacts while `freelist_count > 0` and sweeps `vacuum-tmp/*` older than 24 hours.
 
 ### Watermark lifecycle
 
-| State | Event | Next State | Effect on Incoming Turn |
-| --- | --- | --- | --- |
-| `absent` | Standalone user never runs `storage prune` | `absent` | All turns stored identically to `0.31.0` |
-| `absent` | Live `storage prune --days N` deletes >=1 row | `active(W = cutoffMs)` | Committed atomically with first delete batch |
-| `active(W)` | Live `storage prune` with newer `cutoffMs' > W` | `active(W = cutoffMs')` | High-watermark advances monotonically |
-| `active(W)` | Live `storage prune` with older `cutoffMs' <= W` (e.g. `7d -> 30d`) or `never` | `active(W)` | Watermark stays at `W`; already-pruned turns never resurrect |
-| `active(W)` | Absent turn with `effectiveAt < W`, session has no pre-`W` turn (`MAX(created_at) < W`) | `active(W)` | Skipped (not inserted); no empty `sessions` row created; ACK preserved on ingest CLIs |
-| `active(W)` | Turn with `effectiveAt >= W`, or no timestamp | `active(W)` | Stored normally |
-| `active(W)` | Protected session already has a pre-`W` turn (`MAX(created_at) < W`) | `active(W)` | Stored normally (active session consistency preserved) |
+State machine: [storage-prune-watermark.machine.json](../../src/storage-prune-watermark.machine.json). The watermark is committed with the first delete batch and only moves forward, so a later run with a longer period does not bring pruned turns back.
 
 ## Guards
 

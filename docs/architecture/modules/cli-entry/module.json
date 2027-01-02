@@ -1,0 +1,9 @@
+{
+  "owner": "リヴァリン",
+  "botId": "bot-220e0f1b",
+  "external": false,
+  "source": [
+    "bin/throughline.mjs",
+    "src/cli/arg-guard.mjs"
+  ]
+}

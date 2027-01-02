@@ -1,0 +1,26 @@
+{
+  "owner": "リヴァリン",
+  "botId": "bot-220e0f1b",
+  "external": false,
+  "source": [
+    "src/session-start.mjs",
+    "src/prompt-submit.mjs",
+    "src/handoff-executor.mjs",
+    "src/auto-handoff-title.mjs",
+    "src/claude-auto-handoff.mjs",
+    "src/claude-auto-handoff-config.mjs",
+    "src/claude-pre-compact.mjs",
+    "src/claude-pre-tool-use.mjs",
+    "src/claude-forward.mjs",
+    "src/claude-forward-wait.mjs",
+    "src/codex-auto-handoff.mjs",
+    "src/codex-auto-handoff-config.mjs",
+    "src/codex-auto-handoff-memory.mjs",
+    "src/codex-auto-handoff-store.mjs",
+    "src/grok-history-inject.mjs",
+    "src/cli/auto-handoff.mjs",
+    "src/cli/grok-continue.mjs",
+    "src/claude-auto-handoff.machine.json",
+    "src/codex-auto-handoff.machine.json"
+  ]
+}

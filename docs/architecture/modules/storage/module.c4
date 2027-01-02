@@ -1,0 +1,70 @@
+model {
+  storage = module 'storage' {
+    description 'Owns throughline.db: schema, session labels, memory merge, batons and storage pruning.'
+
+    p_db = port 'db' { metadata { entry 'src/db.mjs' } }
+    p_session_kind = port 'session kind' { metadata { entry 'src/session-kind.mjs' } }
+    p_session_merger = port 'session merger' { metadata { entry 'src/session-merger.mjs' } }
+    p_baton = port 'baton' { metadata { entry 'src/baton.mjs' } }
+    p_pending_handoff = port 'pending handoff' { metadata { entry 'src/pending-handoff.mjs' } }
+    p_prune_watermark = port 'prune watermark' { metadata { entry 'src/storage-prune-watermark.mjs' } }
+    p_storage_cli = port 'storage cli' { metadata { entry 'src/cli/storage.mjs' } }
+    p_migrate_cli = port 'migrate cli' { metadata { entry 'src/cli/migrate.mjs' } }
+
+    database = part 'database' { metadata { source ['src/db.mjs', 'src/session-kind.mjs'] } }
+    handoff_state = part 'handoff state' { metadata { source ['src/session-merger.mjs', 'src/baton.mjs', 'src/pending-handoff.mjs'] } }
+    prune = part 'prune' { metadata { source ['src/storage-prune.mjs', 'src/storage-prune-watermark.mjs'] } }
+    cli = part 'cli' { metadata { source ['src/cli/migrate.mjs', 'src/cli/storage.mjs', 'scripts/repair-merge-cycles.mjs'] } }
+    throughline_db = store 'throughline.db'
+  }
+
+  storage.cli -[calls]-> os-runtime.p_storage_roots
+  storage.cli -[calls]-> os-runtime.p_windows_acl
+  storage.cli -[calls]-> storage.database
+  storage.cli -[calls]-> storage.prune
+  storage.database -[calls]-> os-runtime.p_flat_machine
+  storage.database -[calls]-> os-runtime.p_private_fs
+  storage.database -[calls]-> os-runtime.p_project_path
+  storage.database -[calls]-> os-runtime.p_storage_roots
+  storage.handoff_state -[calls]-> os-runtime.p_flat_machine
+  storage.handoff_state -[calls]-> os-runtime.p_project_path
+  storage.handoff_state -[calls]-> storage.database
+  storage.prune -[calls]-> lifecycle.p_state_file
+  storage.prune -[calls]-> os-runtime.p_env_constants
+  storage.prune -[calls]-> os-runtime.p_flat_machine
+  storage.prune -[calls]-> os-runtime.p_private_fs
+  storage.prune -[calls]-> os-runtime.p_storage_roots
+  storage.prune -[calls]-> os-runtime.p_windows_acl
+  storage.prune -[calls]-> storage.database
+  storage.prune -[calls]-> storage.handoff_state
+  storage.database -[writes]-> storage.throughline_db { metadata { caller 'src/db.mjs#openDb' } }
+}
+
+views {
+  view storage_function of storage {
+    title 'storage'
+    include *, * -> storage, storage -> *
+  }
+
+  dynamic view storage_prune_flow {
+    title 'storage prune'
+    storage.cli -> storage.prune 'days and dry-run'
+    storage.prune -> os-runtime.p_storage_roots 'data directory'
+    storage.prune -> storage.database 'open each store, delete old sessions in batches'
+    storage.database -> storage.throughline_db 'delete and save the watermark, then VACUUM'
+    storage.cli <- storage.prune 'counts or error code'
+  }
+
+  dynamic view storage_baton_flow {
+    title 'Handoff baton and memory merge'
+    storage.handoff_state -> storage.database 'consume the pending handoff and the baton, move rows to the new session'
+    storage.database -> storage.throughline_db 'one transaction: rows and merged_into'
+  }
+
+  dynamic view storage_migrate_flow {
+    title 'db migrate'
+    storage.cli -> storage.database 'migrate the default database'
+    storage.database -> storage.throughline_db 'apply schema versions in one transaction'
+    storage.cli <- storage.database 'migration status'
+  }
+}

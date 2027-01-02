@@ -12,34 +12,9 @@ Seat clone sessions are excluded from automatic selectors and plain `detail`; th
 
 ## 記憶の読取と表現の境界
 
-```mermaid
-flowchart TD
-  Caller[hook初回引継ぎ / 公開CLI caller] --> Entry{公開入口と目的}
-  Entry -->|handoff-context| RO[既存DBだけread-only open / finally close]
-  Entry -->|handoff-preview / codex-resume| RW[getDb / schema初期化・移行の作用あり]
-  Entry -->|detail| DetailDB[getDb / 日時とprojectでmerge chain照合]
-  Entry -->|recall| Pull[明示sessionとbefore境界 / read-only DB]
-  RO --> Select[明示session / 同project最新の本文あり / recent集合]
-  Select --> Record[buildHandoffRecord: L1/L2/Thinking/L3参照の中間表現]
-  RW --> Record
-  Record --> Budget[buildBudgetedResumeContext: 9500字 / 現在地 / 案内 / L2]
-  Record --> Manual[Codex text / fresh-thread text / developer item / JSON block]
-  Budget --> Auto[auto継続では途中依頼・止めた道具を現在地へ]
-  Budget --> Recent[recentは現在会話を保ち / 余りだけ過去会話]
-  Auto --> Out[文脈text又はversioned JSON / callerへ]
-  Recent --> Out
-  Manual --> Out
-  Budget --> Hints[取得案内へsession / before / last / skipを固定]
-  Hints --> Pull
-  Pull --> Recall[recall: 固定境界からL2全文又はL1索引を返却]
-  Recall -.->|必要時に別CLIを呼ぶ案内| DetailDB
-  DetailDB --> Detail[detail: 日時・projectからL2/L3を取得]
-  Recall --> Out
-  Detail --> Out
-  Out -.-> Consumer[callerの注入 / モデルの読取 / 業務完了は別所有]
-```
+図は `diagrams show projections_handoff_context` で表示する。
 
-図の`getDb`はprojection自体の書込ではなくCLIの接続初期化の作用。公開`handoff-context`と`recall`はread-onlyを使うが、`handoff-preview`/`codex-resume`/`detail`まで同じread-only接続と補完しない。`detail`はhandoff recordを生成せず、`recall`も内部で`detail`を実行しない。破線は返却文にある別CLIへの取得案内である。hook側のmerge/pending/acceptedは[記録図](current-entrypoints.md)と[自動継続図](current-continuation.md)に正本を置く。
+`getDb`はprojection自体の書込ではなくCLIの接続初期化の作用。公開`handoff-context`と`recall`はread-onlyを使うが、`handoff-preview`/`codex-resume`/`detail`まで同じread-only接続と補完しない。`detail`はhandoff recordを生成せず、`recall`も内部で`detail`を実行しない。hook側のmerge/pending/acceptedは[記録](current-entrypoints.md)と[自動継続](current-continuation.md)に正本を置く。
 
 | source / 関数 | 入力・返却と状態所有 | 保持契約 |
 | --- | --- | --- |
@@ -66,25 +41,7 @@ flowchart TD
 
 ## Observer
 
-```mermaid
-flowchart LR
-  N[N102 SelfTurns・保存済み消費cursor] --> R[CLI observer-read run/parseArgs]
-  W[CLI observer-wait run/取消controller] --> Wait[waitForObserverTurnChange]
-  Wait --> Resolve[resolveObserverTurnFeed]
-  R --> Page[readObserverTurnPage]
-  Resolve --> Sources[claudeCandidates / codexCandidates]
-  Page --> Sources
-  Sources --> Receipt[readCompletedTurnReceiptSnapshot]
-  Sources --> Index[listCodexThreadCandidates → parseCodexRolloutFile]
-  Receipt --> Chain[完了chain・prefix・host/thread選択]
-  Index --> Chain
-  Chain --> Wire[waitのchanged/timeout/resync/ambiguity]
-  Chain --> ReadPage[固定through/pageToken・page投影]
-  ReadPage --> DB[readCompletedPairProjection: read-only DB照合]
-  DB --> Pending[projection_pending又は本文page]
-  Pending --> N
-  Wire --> N
-```
+図は `diagrams show projections_function` で表示する。
 
 receiptと本文freshnessは別の証拠であり、待ちはreceipt、本文可否はreadが裁定する。
 
@@ -102,26 +59,7 @@ N102が消費cursor・pageの消費/保存・pendingの次巡再読を持つ。�
 
 ## Auditor / Caveat / Room
 
-```mermaid
-flowchart TD
-  Auditor[CLI auditor-context / 明示pair又はhost transcript] --> Expected[freshness expectationを導出]
-  Expected --> Read[read-only DB / schema / project / 完了pair照合]
-  Read --> Bound[一致したpairまでを文字数予算に制限]
-  Bound --> Fresh[fresh等のversioned JSON]
-  Caveat[CLI caveat-context] --> Three[read-only DB / 直近完了3pair]
-  Three --> Think[任意host照合 / Thinkingだけ追加 / tool本文除外]
-  Think --> Ready[ready / incomplete / projection_pending等]
-  Room[CLI room-context / stdin EOF JSON] --> Open[製品DB取得 / 入力検証]
-  Open --> Tx[BEGIN IMMEDIATE: 同project・room・message ID]
-  Tx --> Conflict{既存本文とspeakerが一致するか}
-  Conflict -->|不一致| Rollback[ROLLBACK / 固定error / exit1]
-  Conflict -->|新規又は同じ| Upsert[既存不変 / 新規insert]
-  Upsert --> Select[指定message rowidまでの直近3発言]
-  Select --> Commit[COMMIT / ready JSON]
-  Fresh -.-> Consumer[外部consumerの判定 / 表示 / 保存は別]
-  Ready -.-> Consumer
-  Commit -.-> Consumer
-```
+図は `diagrams show projections_function` で表示する。
 
 | source / 関数 | 返却と所有 | 保持 |
 | --- | --- | --- |

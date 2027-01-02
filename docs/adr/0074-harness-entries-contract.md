@@ -83,27 +83,11 @@ contracted install that touches only Throughline's own files:
 
 ## Function diagram
 
-```mermaid
-flowchart LR
-  Host[BellTeam CLI registration, the one writer] -- harness-entries --json --home --> HE[cli/harness-entries.mjs]
-  User[Standalone user] -- install --> Install[cli/install.mjs run]
-  Host -- install --own-files --> Own[cli/install.mjs run, own files only]
-  HE --> Builders[install.mjs builders:\nSC_HOOKS, CLAUDE_AUTO_HANDOFF_HOOKS,\ncreateCodexHooks, createCursorHookEntries,\ncreateGrokHooksFile]
-  Install --> Builders
-```
+Diagram: run `diagrams show lifecycle_install`.
 
 ## Data-flow diagram
 
-```mermaid
-flowchart LR
-  CodexHooks[(home/.codex/hooks.json)] -- registered equivalent command, read only --> Builders
-  AutoCfg[(claude auto-handoff config)] -- enabled? --> Builders
-  Builders --> E1[bellteam.harness-entries.v1]
-  E1 --> Host[BellTeam writes the shared CLI files]
-  Builders --> Install[install writes CLI files directly, standalone]
-  Pkg[(package .claude/commands/, codex/skills/, antigravity/skills/)] --> Own[install --own-files]
-  Own --> OwnFiles[(~/.claude/commands/tl.md, sc-detail.md,\n~/.codex/skills/throughline/,\n~/.gemini/config/skills/tl/)]
-```
+Diagram: run `diagrams show lifecycle_install`.
 
 ## Consequences
 

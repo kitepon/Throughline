@@ -9,8 +9,11 @@ import { openDb } from '../db.mjs';
 import { L1_HOST_DEFAULTS } from '../haiku-summarizer.mjs';
 import { logHookFailure } from '../hook-failure-log.mjs';
 import { runLazyL1Step } from '../l1-step.mjs';
+import { loadFlatMachine, nextState } from '../flat-machine.mjs';
 import { ensurePrivateDir } from '../private-fs.mjs';
 import { appStateRoot } from '../storage-roots.mjs';
+
+const LOCK = loadFlatMachine(new URL('./l1-worker-lock.machine.json', import.meta.url));
 
 // claude のやり直し（30秒×3回）より長くする。
 export const L1_WORKER_LOCK_STALE_MS = 120_000;
@@ -48,7 +51,9 @@ export function acquireL1WorkerLock(key, { directory = join(appStateRoot(), 'l1-
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       writeFileSync(path, JSON.stringify({ pid: process.pid, startedAt: now }), { flag: 'wx', mode: 0o600 });
-      return () => rmSync(path, { force: true });
+      return () => {
+        if (nextState(LOCK, 'locked', 'RELEASE') === 'unlocked') rmSync(path, { force: true });
+      };
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
       if (!isStale(path, now)) return null;

@@ -77,17 +77,7 @@ returns these turns together with the CLI turns of the same project, newest sess
 
 ## Data flow
 
-```mermaid
-flowchart LR
-  Seat[gemini-web seat, OpenCode plugin] -->|turn_ingest.v1 on stdin| CLI[turn-ingest]
-  Env[launcher marker in the environment] --> CLI
-  CLI -->|sessions + label + bodies, one transaction| DB[(shared Throughline DB)]
-  DB -->|more than 20 turns| L1[l1-worker: agy or opencode run]
-  L1 -->|summary, or raw L2 on failure| DB
-  DB --> Context[handoff-context / recall / detail]
-  Context --> Cli[CLI fallback seat]
-  Context --> Seat
-```
+Diagram: run `diagrams show capture_turn_ingest`.
 
 | Stored field | Value |
 | --- | --- |
@@ -119,10 +109,6 @@ No tool I/O (L3), no observer completion receipt, no baton, no hooks. Past the 2
 intake acknowledges first and starts a detached `l1-worker` ([ADR 0084](../adr/0084-harness-parity-l1-l3.md),
 [ADR 0090](../adr/0090-opencode-and-remote-turns.md)).
 
-| Worker state | Event | Next state |
-| --- | --- | --- |
-| no lock | intake with more than 20 turns | locked, one turn summarized (raw L2 on failure), lock removed |
-| locked, owner alive | another intake | the new worker exits; the next intake starts one again |
-| locked, owner dead or older than 120 s | intake | lock reclaimed |
-| start failed | — | logged (`L1_WORKER_START_FAILED`); intake stays successful |
+State machine: [l1-worker-lock.machine.json](../../src/cli/l1-worker-lock.machine.json). While the lock owner is alive a new worker exits and a later intake starts one again; a lock whose owner is dead, or older than 120 s, is reclaimed. A failed worker start is logged (`L1_WORKER_START_FAILED`) and the intake still succeeds.
+
 Without a launcher marker these sessions are main sessions ([fork session isolation](fork-session-isolation.md)).

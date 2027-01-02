@@ -19,6 +19,10 @@
  *       docs/02_clear_auto_handoff_plan.md。
  */
 
+import { loadFlatMachine, nextState } from './flat-machine.mjs';
+
+const MACHINE = loadFlatMachine(new URL('./baton.machine.json', import.meta.url));
+
 /**
  * バトン TTL (ミリ秒)。ユーザーが /tl を打ってから新セッション開始までの猶予。
  * 超過したバトンは consumeBaton で破棄される（merge されない）。
@@ -33,6 +37,7 @@ export const BATON_TTL_MS = 60 * 60 * 1000; // 1 時間
  * @param {{ projectPath: string, sessionId: string, now?: number }} params
  */
 export function writeBaton(db, { projectPath, sessionId, now = Date.now() }) {
+  if (nextState(MACHINE, MACHINE.initial, 'WRITE') !== 'active') return;
   db.prepare(
     `INSERT INTO handoff_batons (project_path, session_id, created_at)
      VALUES (?, ?, ?)
@@ -84,7 +89,9 @@ export function consumeBaton(db, { projectPath, now = Date.now(), bornAt = now, 
 
     const ageMs = bornAt - row.created_at;
 
-    if (ageMs < 0) {
+    const next = nextState(MACHINE, 'active', ageMs < 0 ? 'FUTURE_CONSUMER' : ageMs > ttlMs ? 'EXPIRE' : 'CONSUME');
+
+    if (next === 'active') {
       // 消費者より未来のバトンは本来の後継のために残す（削除しない）
       db.exec('COMMIT');
       return { sessionId: null, skipReason: 'future_baton', ageMs };
@@ -94,7 +101,7 @@ export function consumeBaton(db, { projectPath, now = Date.now(), bornAt = now, 
       projectPath,
     );
 
-    if (ageMs > ttlMs) {
+    if (next === 'expired') {
       db.exec('COMMIT');
       return { sessionId: null, skipReason: 'expired', ageMs };
     }
@@ -124,5 +131,6 @@ export function consumeBaton(db, { projectPath, now = Date.now(), bornAt = now, 
  * @returns {number} 消した行数
  */
 export function discardBatonOf(db, { sessionId }) {
+  if (nextState(MACHINE, 'active', 'DISCARD') !== 'discarded') return 0;
   return Number(db.prepare('DELETE FROM handoff_batons WHERE session_id = ?').run(sessionId).changes);
 }

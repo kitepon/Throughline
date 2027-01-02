@@ -1,0 +1,18 @@
+model {
+  ai-hosts = external 'ai-hosts' {
+    description 'External AI coding hosts (Claude Code, Codex, Grok, Cursor, Antigravity CLI, OpenCode): invoke hooks, own transcript and rollout files, terminals and app-server.'
+
+    p_hooks = port 'hooks'
+    p_transcripts = port 'transcripts'
+    p_terminals = port 'terminals'
+    p_app_server = port 'app server'
+  }
+
+}
+
+views {
+  view ai_hosts_function of ai-hosts {
+    title 'ai-hosts'
+    include *, * -> ai-hosts, ai-hosts -> *
+  }
+}

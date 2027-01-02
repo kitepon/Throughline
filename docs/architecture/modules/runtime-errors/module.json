@@ -1,0 +1,14 @@
+{
+  "owner": "リヴァリン",
+  "botId": "bot-220e0f1b",
+  "external": false,
+  "source": [
+    "src/runtime-error-store.mjs",
+    "src/runtime-error-context.mjs",
+    "src/runtime-error-observer.mjs",
+    "src/runtime-error-report.mjs",
+    "src/runtime-error-report-trigger.mjs",
+    "src/cli/runtime-errors.mjs",
+    "src/runtime-error-record.machine.json"
+  ]
+}

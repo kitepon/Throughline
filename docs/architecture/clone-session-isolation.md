@@ -23,13 +23,7 @@ the real code. A resume without the marker keeps the stored `clone` row.
 `sessions.clone_id TEXT` (nullable). A clone row has `session_kind='clone'`,
 `clone_id`, and `project_path` = the seat's project.
 
-| Existing row | Event | Next row | Result |
-| --- | --- | --- | --- |
-| none, or main without bodies | valid marker | `clone(id)` | labelled before bodies |
-| `clone(id)` | same id, or resume without marker | `clone(id)` | records appended |
-| main with bodies | marker | unchanged | refused `main_records_exist` |
-| fork | marker | unchanged | refused `kind_conflict` |
-| `clone(id)` | another id | unchanged | refused `clone_id_conflict` |
+State machine: [session-kind.machine.json](../../src/session-kind.machine.json). A valid marker labels a new session, or a main session without bodies, before any body is written. The same id, or a resume without a marker, appends. A marker on a main session with bodies is refused as `main_records_exist`, on a fork as `kind_conflict`, and another id on a clone as `clone_id_conflict`; a refusal changes nothing.
 
 A refusal throws before any body in Stop (`E_CLONE_SESSION_CONFLICT`,
 `E_ANTIGRAVITY_CLONE`) and rolls back the Codex capture transaction.
@@ -37,20 +31,7 @@ SessionStart and UserPromptSubmit register and consume nothing.
 
 ## Function and data-flow diagram
 
-```mermaid
-flowchart TD
-  Env[launcher marker] --> Check{cloneIdentityFromEnv before any write}
-  Check -->|incomplete| Err[E_CLONE_ENV_INVALID]
-  Check -->|valid or stored clone row| Mark{markCloneSession}
-  Mark -->|refused| Refuse[Stop and Codex throw, start and prompt hooks do nothing]
-  Mark -->|marked| Store[(sessions clone row, bodies, details)]
-  Store -->|excluded| Main[main selectors, merge, pending handoff, plain detail]
-  Store --> Ctx[auditor and caveat context: matchesSessionProject]
-  Store --> Detail[detail --clone id]
-  Remote[remote-ingest --clone] -->|own store per Bot| RemoteStore[(remote store: clone row, bodies, details)]
-  RemoteStore --> RemoteDetail[detail --clone id --bot bot]
-  Rollout[Codex rollout under work/.clones/id] -->|isCloneWorkspaceDescendant| Skip[excluded from observer check, read, wait]
-```
+Diagram: run `diagrams show storage_function`.
 
 | Entrypoint | Clone behaviour |
 | --- | --- |

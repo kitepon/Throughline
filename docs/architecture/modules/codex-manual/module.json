@@ -1,0 +1,29 @@
+{
+  "owner": "リヴァリン",
+  "botId": "bot-220e0f1b",
+  "external": false,
+  "source": [
+    "src/codex-app-server.mjs",
+    "src/codex-handoff.mjs",
+    "src/trim-model.mjs",
+    "src/codex-handoff-smoke.mjs",
+    "src/codex-handoff-model-smoke.mjs",
+    "src/codex-host-primitive-audit.mjs",
+    "src/codex-restore-source-audit.mjs",
+    "src/codex-vscode-restore-smoke.mjs",
+    "src/codex-vscode-rollback-smoke.mjs",
+    "src/cli/codex-handoff-start.mjs",
+    "src/cli/codex-resume.mjs",
+    "src/cli/codex-threads.mjs",
+    "src/cli/trim.mjs",
+    "src/cli/codex-handoff-smoke.mjs",
+    "src/cli/codex-handoff-model-smoke.mjs",
+    "src/cli/codex-host-primitive-audit.mjs",
+    "src/cli/codex-restore-smoke.mjs",
+    "src/cli/codex-restore-source-audit.mjs",
+    "src/cli/codex-rollback-model-visible-smoke.mjs",
+    "src/cli/codex-visibility-smoke.mjs",
+    "src/cli/codex-vscode-restore-smoke.mjs",
+    "src/cli/codex-vscode-rollback-smoke.mjs"
+  ]
+}
