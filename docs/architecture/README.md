@@ -32,51 +32,25 @@ adapterとidentityは[src/hosts/](../../src/hosts/)にある。prefixだけでho
 
 ## 全体接続
 
-```mermaid
-flowchart TB
-  External["5hostのhook / 利用者 / 外部consumer"] --> CLI["bin: 引数dispatch / host payload入口"]
-  CLI --> Install["導入・解除 / 製品hookとskillの配置"]
-  CLI --> Capture["共通Stop / Codex専用capture / antigravity-hook stop"]
-  CLI --> First["SessionStart intent / 初回promptでhandoff"]
-  CLI --> Auto["Claude・Codex自動継続 / 旧入力配送"]
-  CLI --> Manual["手動新thread / 明示trim / 診断smoke"]
-  CLI --> Projection["復元 / recall・detail / 公開context・observer・observer-check"]
-  CLI --> Ops["monitor / doctor / factory診断 / migrate・self-update"]
-  Transcript[("外部所有transcript / Codex rollout / Antigravity JSONL")] --> Capture
-  Transcript --> Auto
-  Transcript --> Projection
-  Capture --> DB[("製品DB: L1・L2・L3 / session・snapshot・room・pending・baton")]
-  Capture --> Summary["L1 backend / L3分類"]
-  Summary --> DB
-  Capture --> Receipt[("製品receipt / monitor state / 固定error")]
-  First --> DB
-  First --> Local[("Claude auto record・inbox / 製品設定")]
-  Auto --> Local
-  Auto --> DB
-  DB --> Auto
-  DB --> Projection
-  Projection -->|roomのみ保存| DB
-  Receipt --> Projection
-  DB --> Manual
-  Ops --> DB
-  Ops --> Local
-  Receipt --> Ops
-  Install --> Config["各hostの設定(~/.claude, ~/.codex, ~/.grok, ~/.cursor, ~/.gemini/config/hooks.json) / 製品配置物 / monitor task"]
-  Auto --> Native["公開native配送API / 製品OS helper"]
-  Manual --> Native
-  First --> Adapter["host adapterの注入返却"]
-  Projection --> Result["公開JSON・text / cursor・pending / 呼出元へ"]
-  Native --> Host["外部host: 実停止・入力採用・モデル実行・画面"]
-  Adapter --> Host
-  Config -.-> Host
-  Capture --> Error["固定code観測 / private error store"]
-  Auto --> Error
-  Error --> Report["明示有効時だけ署名report / verified受付後ack"]
-  Report --> Receiver["外部中央受け口 / 処置は別所有"]
-  Result -.-> Consumer["consumerの消費保存 / 表示・業務完了は別所有"]
-```
+図は `diagrams show index` で表示する。図の正本は [house.c4](house.c4) と、各moduleの `module.c4` である。
 
-線は複数fileを一括commitする意味ではなく、破線は外部適用/consumerの証明範囲を分ける。Codex自動継続の台帳はDB、Claude record/inboxはprivate fileに置く。receipt・monitor state・固定errorは別の保存先で、図の一ノードへの併記は同じstateの所有/確定境界を意味しない。
+| module | 説明 |
+| --- | --- |
+| cli-entry | [modules/cli-entry/README.md](modules/cli-entry/README.md) |
+| os-runtime | [modules/os-runtime/README.md](modules/os-runtime/README.md) |
+| storage | [modules/storage/README.md](modules/storage/README.md) |
+| hosts | [modules/hosts/README.md](modules/hosts/README.md) |
+| capture | [modules/capture/README.md](modules/capture/README.md) |
+| continuation | [modules/continuation/README.md](modules/continuation/README.md) |
+| projections | [modules/projections/README.md](modules/projections/README.md) |
+| codex-manual | [modules/codex-manual/README.md](modules/codex-manual/README.md) |
+| lifecycle | [modules/lifecycle/README.md](modules/lifecycle/README.md) |
+| runtime-errors | [modules/runtime-errors/README.md](modules/runtime-errors/README.md) |
+| repo-tooling | [modules/repo-tooling/README.md](modules/repo-tooling/README.md) |
+| ai-hosts | [modules/ai-hosts/README.md](modules/ai-hosts/README.md) |
+| consumers | [modules/consumers/README.md](modules/consumers/README.md) |
+
+Codex自動継続の台帳はDB、Claude record/inboxはprivate fileに置く。receipt・monitor state・固定errorは別の保存先で、同じstateの所有/確定境界ではない。書込は複数fileを一括commitせず、外部への適用やconsumerの利用までは証明しない。
 
 ## 共通契約
 

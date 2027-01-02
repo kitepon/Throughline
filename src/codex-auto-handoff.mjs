@@ -24,6 +24,9 @@ import { resolvePreparedSettings } from './hosts/codex-handoff-state.mjs';
 import { composeAutoHandoffTitle, markHandedOffTitle, usableAutoHandoffTitle } from './auto-handoff-title.mjs';
 import { logHookFailure } from './hook-failure-log.mjs';
 import { dataRoot } from './storage-roots.mjs';
+import { loadFlatMachine, nextState } from './flat-machine.mjs';
+
+const MACHINE = loadFlatMachine(new URL('./codex-auto-handoff.machine.json', import.meta.url));
 
 const CLI_PATH = resolve(dirname(fileURLToPath(import.meta.url)), '../bin/throughline.mjs');
 const stateRoot = () => join(dataRoot(), 'codex-auto-handoff');
@@ -908,8 +911,9 @@ export async function runAutoHandoffWorker(id, { db = getDb(), resume = false, d
         if (operation.mutation_stage !== 'submit' || !operation.target_thread_id) return operation;
         const observed = deps.readTarget(operation);
         if (!observed?.correlatedTurnId) return operation;
-        update({ state: 'submitted', error_code: null, mutation_stage: null });
-      } else update({ state: operation.resume_state, error_code: null, resume_state: null });
+        update({ state: nextState(MACHINE, 'unknown', 'DELIVERY_OBSERVED'), error_code: null, mutation_stage: null });
+      } else update({ state: nextState(MACHINE, 'failed', `RESUME_${operation.resume_state?.toUpperCase()}`) ?? operation.resume_state,
+        error_code: null, resume_state: null });
     } else if (operation.mutation_stage) {
       throw error('handoff_mutation_outcome_unknown');
     }
@@ -983,7 +987,7 @@ export async function runAutoHandoffWorker(id, { db = getDb(), resume = false, d
         }
       }
       const native = await deps.nativeState(operation, runtime);
-      update({ state: 'source_stopped', settings_json: state.settings,
+      update({ state: nextState(MACHINE, 'requested', 'SOURCE_STOPPED'), settings_json: state.settings,
         runtime_json: { ...(operation.runtime ?? {}), ...native, databasePath: DB_PATH, ...(inheritedMemory ? { inheritedMemory } : {}) } });
     }
     // 最中に来た入力のturnが止まり切るまでの間は、境界がまだ見えない。短く待ってから判定する。
@@ -1007,7 +1011,7 @@ export async function runAutoHandoffWorker(id, { db = getDb(), resume = false, d
         // 汎用の理由にせず、固定の理由で止める。失敗の画面に、失われた物が無い事と再開の仕方を書く（ADR 0041）。
         throw cause;
       }
-      update({ state: 'memory_ready' });
+      update({ state: nextState(MACHINE, 'source_stopped', 'MEMORY_READY') });
     }
     if (operation.state === 'memory_ready') {
       if (!operation.runtime.targetPrepared) {
@@ -1028,7 +1032,7 @@ export async function runAutoHandoffWorker(id, { db = getDb(), resume = false, d
         if (!settingsMatch(operation.runtime.preparedSettings, target.settings)) throw error('handoff_target_settings_mismatch');
         return target;
       }, { timeoutCode: 'handoff_target_not_loaded' });
-      update({ state: 'target_ready' });
+      update({ state: nextState(MACHINE, 'memory_ready', 'TARGET_READY') });
     }
     if (operation.state === 'target_ready') {
       await confirmSourceBoundary();
@@ -1048,7 +1052,7 @@ export async function runAutoHandoffWorker(id, { db = getDb(), resume = false, d
         throw cause;
       }
       const receipt = await deps.submit(autoHandoffDeliveryProfile, parent, operation.delivery_id, continuationInput(operation), runtime);
-      update({ state: 'submitted', queued_submission_id: receipt.queued_submission_id, mutation_stage: null });
+      update({ state: nextState(MACHINE, 'target_ready', 'SUBMITTED'), queued_submission_id: receipt.queued_submission_id, mutation_stage: null });
     }
     if (operation.state === 'submitted') {
       const target = await deps.wait(() => {
@@ -1058,7 +1062,7 @@ export async function runAutoHandoffWorker(id, { db = getDb(), resume = false, d
         if (target.correlatedTurnId && target.stoppedAt && !target.progress) throw error('handoff_target_stopped_before_progress');
         return target.correlatedTurnId && target.progress ? target : null;
       }, { timeoutMs: 180_000, timeoutCode: 'handoff_target_progress_unconfirmed' });
-      update({ state: 'continued', started_turn_id: target.correlatedTurnId, resume_state: null, error_code: null });
+      update({ state: nextState(MACHINE, 'submitted', 'CONTINUED'), started_turn_id: target.correlatedTurnId, resume_state: null, error_code: null });
       // 旧タスクのゴールを後継へ運ぶ。後継の最初のターンが動いている間に付けると、そのターンの後から Codex が続ける。
       const goal = await deps.carryGoal(operation, runtime, { wasActive: operation.runtime?.goalCarry?.paused === true });
       update({ runtime_json: { ...(getAutoHandoff(db, id).runtime ?? {}), goalCarry: { ...(operation.runtime?.goalCarry ?? {}), carried: goal } } });

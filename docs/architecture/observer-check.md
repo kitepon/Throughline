@@ -33,33 +33,7 @@ catalogは本文DB・consumer cursor・永続stateへ作用しない。Codex pro
 - 全体失敗: stdoutは空、stderrへ `{schema, status: "error", code}` とLFを書き、exit 1。codeは `E_OBSERVER_CHECK_ARGS` / `E_OBSERVER_CHECK_INTERNAL` / `E_OBSERVER_CHECK_CANCELLED`。catalogの共通一覧生成失敗（Codex一覧失敗、metadata不明）は全体失敗になる。
 - 正常: stdoutは全件完了の一JSON+LF、exit 0。個別のsource失敗は他項目を妨げず complete で返る。本文・path・stack・raw errorは結果に含めない。
 
-```mermaid
-flowchart TD
-  Bin[bin dispatch: observer-check --json] --> Signals[共有取消handler: signal/disconnect/親監視]
-  Signals --> Input[bounded UTF8 stdin + EOF]
-  Input --> Args[core: request全項目を事前検証]
-  Args --> Loop[項目境界yield/取消確認]
-  Loop --> Project[実在canonical project / 重複計算cache]
-  Project --> Token[afterのversion/project束縛を検証]
-  Token -->|不正又は失効| Resync[resync_required / null]
-  Token -->|初回又は有効| Catalog[catalog: 遅延生成/完了source snapshot]
-  Catalog --> Compare[全対象fingerprint比較 / changed又はunchanged]
-  Catalog -->|個別source失敗/曖昧| ItemError[error / null / E_OBSERVER_CHECK_SOURCE]
-  Project -->|不存在/権限失敗| ItemError
-  Compare --> Buffer[request順の全結果を保持]
-  Resync --> Buffer
-  ItemError --> Buffer
-  Buffer --> Loop
-  Loop -->|全件完了| Commit[最後のyield/取消確認後にstdout一回write]
-  Commit --> Out[complete JSON / exit0]
-  Input -->|不正/上限超過/取消| Fail[stdout空・stderrに固定code / exit1]
-  Args -->|構造/型/件数不正| Fail
-  Catalog -->|共通一覧生成失敗| Fail
-  Loop -->|取消観測| Fail
-  Commit -->|write前取消| Fail
-  Out --> Cleanup[finally: input/取消listenerとtimer/cacheを解放]
-  Fail --> Cleanup
-```
+Diagram: run `diagrams show projections_observer_check`.
 
 ## 取消と確定点
 
@@ -101,65 +75,10 @@ Codex rolloutは数千件・数GBになり得て、稼働中のrolloutは追記�
 
 `observer-read-rollouts/` は退役したprojectの分が残る（`shortcut`: 自動では消さない。多数退役したら`observer-read-rollouts/`を消してよい）。
 
-```mermaid
-flowchart TD
-  Core[check core: 全request検証] --> Catalog[createObserverCheckCatalog: request内の一覧を一度取得]
-  Catalog --> Index[listCodexThreadCandidates: 一覧とmetadata / cwdはcodex-session-meta.jsonを再利用]
-  Index -->|一覧失敗又はmetadata不明| Error
-  Catalog --> Store[app-state observer-check-rollouts.json: 前request要約を読む / 壊れ・別版は空]
-  Catalog --> Project[read: 実在canonical projectとpath比較]
-  Project --> Receipt[claudeCandidates: private receipt snapshot]
-  Project --> Cache[該当rolloutだけ: request内再利用]
-  Cache --> Stat[発見時statから現statが追記のみか照合]
-  Stat -->|path/thread id/statが保存要約と一致| Summary[保存要約を再利用: openしない]
-  Stat -->|不一致又は未保存| Open[fdを1つ開き境界とanchorを確認]
-  Open -->|境界が有効| Tail[境界より後ろを解析]
-  Open -->|境界なし・無効| Full[一覧の大きさまで全文解析]
-  Tail -->|CodexTailFallback| Full
-  Tail --> Guard[読取後も追記のみか・読取り不足を確認]
-  Full --> Guard
-  Guard --> Chain[Codex完了chain組立て -> 要約: host/thread/floor/latest/source/prefix digest]
-  Store --> Summary
-  Receipt --> Result[全完了対象のfingerprintと曖昧判定]
-  Chain --> Result
-  Summary --> Result
-  Result --> Core
-  Project -->|source失敗| Error[callerへthrow: core又はCLIで固定codeへ写す]
-  Stat -->|発見後に追記以外の変化| Error
-  Guard -->|追記以外の変化・読取り不足| Error
-  Core --> Cleanup[finally close: 新要約があれば現存rolloutだけ一時file+renameで保存 / 失敗は無視 / cacheと一覧参照を解放]
-  Existing[read/wait] --> Legacy[同じ完了chain組立て]
-```
+Diagram: run `diagrams show projections_observer_check`.
 
 project直下の`work/.clones/<id>`以下で動いたrolloutは分身席のもので、checkもread/waitも解析と保存の前に外す（[clone session isolation](clone-session-isolation.md)）。
 
 catalogは対象の一覧・metadataをrequestごとに1回取得し、同じrolloutの解析を高々1回にする。metadataからprojectを特定できない一覧は全体失敗で、未変更として扱わない。`observer-read` / `observer-wait`（`readObserverTurnPage` / `resolveObserverTurnFeed`）は `codexCandidates` を通り、次の経路でrolloutを再利用する。引数なしの `listCodexThreadCandidates` 呼出し（doctor/codex-threads/token-monitor等）は変わらない。
 
-```mermaid
-flowchart TD
-  Entry[observer-read / observer-wait] --> Cand[codexCandidates: project SHAとapp-state]
-  Cand --> MetaStore[app-state codex-session-meta.json: 読む / 壊れ・別形式は空]
-  Cand --> List[listCodexThreadCandidates: readdirとstat]
-  MetaStore --> Hit{pathのdev/inoが保存と一致しfileが縮んでいない?}
-  List --> Hit
-  Hit -->|一致| Cwd[保存cwdを使う: rolloutを開かない]
-  Hit -->|不一致又は未保存| First[先頭の1行だけ読む]
-  First -->|cwdあり| Remember[保存へ追加]
-  First -->|先頭行が空又は途中| Retry[保存しない: 次回また読む]
-  List --> Prune[一覧に無いpathを保存から外す]
-  Cwd --> Match[projectに一致したrolloutだけ]
-  First --> Match
-  Match --> ChainStore[app-state observer-read-rollouts/project SHA.json: 読む / 壊れ・別版は空]
-  Match --> Same{id・stat・版が保存と一致?}
-  ChainStore --> Same
-  Same -->|一致| Reuse[保存chainを使う: 全文解析なし]
-  Same -->|不一致又は未保存| Parse[1つのfdで解析: 境界が有効なら後ろだけ、無効又はfallbackなら全文]
-  Parse --> Moved{解析中の変化は追記のみで読取り不足なし?}
-  Moved -->|はい| Keep[chainと境界を保存へ追加 / 破損行があれば境界なし]
-  Moved -->|いいえ| Once[その場だけ使い保存しない]
-  Reuse --> Out[Codex対象のchain]
-  Keep --> Out
-  Once --> Out
-  Out --> Write[新項目又は消えたrolloutがあれば一時file+renameで保存 / 失敗は無視]
-  Out --> Page[cursor・page・DB本文投影: 不変]
-```
+Diagram: run `diagrams show projections_observer_check`.

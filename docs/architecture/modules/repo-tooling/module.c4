@@ -1,0 +1,36 @@
+model {
+  repo-tooling = module 'repo-tooling' {
+    description 'Repository checks, release verification, historical probes and test helpers.'
+    metadata { stateless 'Repository CI, docs verification, release checks, asset rendering, historical probes and test helpers; owns no product runtime state.' }
+
+
+    ci = part 'ci' { metadata { source ['.github/render-og.mjs', 'scripts/markdown-link-targets.mjs', 'scripts/product-ci-plan.mjs', 'scripts/run-product-ci-tests.mjs', 'scripts/test.mjs', 'scripts/verify-docs.mjs', 'scripts/verify-pack-markdown-links.mjs', 'scripts/verify-release-commit.mjs'] } }
+    probes = part 'probes' { metadata { source ['evidence/codex-auto-continuation/2026-10-03-integrated-probe-source.mjs', 'evidence/codex-auto-continuation/2026-10-03-probe-source.mjs'] } }
+    test_helpers = part 'test helpers' { metadata { source ['src/completed-turn-receipts-test-fixture.mjs', 'src/os/windows-acl-test-helper.mjs', 'src/test-env.mjs', 'src/test-temp-dir.mjs'] } }
+  }
+
+  repo-tooling.ci -[calls]-> os-runtime.p_process_spawn
+  repo-tooling.test_helpers -[calls]-> capture.p_receipts
+  repo-tooling.test_helpers -[calls]-> os-runtime.p_resolve_program
+  repo-tooling.ci -[wire]-> system.p_programs 'other programs' { metadata { caller '.github/render-og.mjs' } }
+  repo-tooling.probes -[wire]-> system.p_programs 'other programs' { metadata { caller 'evidence/codex-auto-continuation/2026-10-03-integrated-probe-source.mjs#connect' } }
+  repo-tooling.probes -[wire]-> system.p_programs 'other programs' { metadata { caller 'evidence/codex-auto-continuation/2026-10-03-probe-source.mjs#connect' } }
+  repo-tooling.ci -[wire]-> system.p_programs 'other programs' { metadata { caller 'scripts/product-ci-plan.mjs#git' } }
+  repo-tooling.ci -[wire]-> system.p_programs 'other programs' { metadata { caller 'scripts/run-product-ci-tests.mjs#main' } }
+  repo-tooling.ci -[wire]-> system.p_programs 'other programs' { metadata { caller 'scripts/test.mjs#run' } }
+  repo-tooling.ci -[wire]-> system.p_programs 'other programs' { metadata { caller 'scripts/verify-release-commit.mjs#verifyReleaseCommit' } }
+  repo-tooling.test_helpers -[wire]-> system.p_programs 'other programs' { metadata { caller 'src/os/windows-acl-test-helper.mjs#applyWindowsPrivateAcl' } }
+  repo-tooling.test_helpers -[wire]-> system.p_programs 'other programs' { metadata { caller 'src/test-env.mjs#normalizeNodeFixture' } }
+}
+
+views {
+  view repo_tooling_function of repo-tooling {
+    title 'repo-tooling'
+    include *, * -> repo-tooling, repo-tooling -> *
+  }
+
+  dynamic view repo_tooling_ci_verify {
+    title 'CI and release checks'
+    repo-tooling.ci -> system.p_programs 'git and node test runs'
+  }
+}

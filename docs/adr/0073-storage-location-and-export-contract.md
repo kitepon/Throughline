@@ -70,32 +70,11 @@ Hosts back up Throughline with `storage export`, choose placement with `THROUGHL
 
 ## Function diagram
 
-```mermaid
-flowchart LR
-  Host[Host product / user] -- env THROUGHLINE_HOME --> Roots
-  Host -- storage locate --json --> Locate[cli/storage.mjs locate]
-  Host -- storage export --to --json --> Export[cli/storage.mjs export]
-  Roots[src/storage-roots.mjs\ndataRoot / appStateRoot / appConfigRoot]
-  Locate --> Roots
-  Export --> Roots
-  Hooks[hooks and CLI: db, state-file, logs,\nauto-handoff, receipts, runtime errors] --> Roots
-```
+Diagram: run `diagrams show storage_function` or `diagrams show os_runtime_function`.
 
 ## Data-flow diagram
 
-```mermaid
-flowchart LR
-  Env[THROUGHLINE_HOME or defaults] --> Roots[storage-roots]
-  Roots --> Data[(data root:\nthroughline.db, logs, state, handoff)]
-  Roots --> AppState[(app-state:\nreceipts, runtime errors)]
-  Roots --> AppConfig[(app-config)]
-  Data -- VACUUM INTO / single-open copy --> Out[(export dir\n= a THROUGHLINE_HOME)]
-  AppState -- single-open copy --> Out
-  AppConfig -- single-open copy --> Out
-  Out -- THROUGHLINE_HOME=export dir --> Roots
-  Roots -- storage_locations.v1 --> Host[host]
-  Out -- storage_export.v1 counts --> Host
-```
+Diagram: run `diagrams show storage_function` or `diagrams show os_runtime_function`.
 
 ## Consequences
 

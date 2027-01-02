@@ -1,0 +1,131 @@
+{
+  "id": "claude-auto-handoff",
+  "version": "1",
+  "initial": "requested",
+  "states": {
+    "requested": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Compaction is held; ends when a tool is held, or the record is withdrawn.",
+      "on": {
+        "TOOL_HELD": {
+          "target": "stopped"
+        },
+        "SOURCE_WAIT_TIMEOUT": {
+          "target": "unknown"
+        }
+      }
+    },
+    "stopped": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Waiting for the worker; ends when it launches or fails.",
+      "on": {
+        "LAUNCH": {
+          "target": "launching"
+        },
+        "WORKER_START_UNCONFIRMED": {
+          "target": "unknown"
+        },
+        "WORKER_START_FAILED": {
+          "target": "failed"
+        },
+        "SOURCE_WAIT_TIMEOUT": {
+          "target": "unknown"
+        },
+        "FAIL": {
+          "target": "failed"
+        },
+        "LAUNCH_UNCONFIRMED": {
+          "target": "unknown"
+        },
+        "ACCEPTED": {
+          "target": "sent"
+        },
+        "ACCEPTED_UNCONFIRMED": {
+          "target": "unknown"
+        }
+      }
+    },
+    "launching": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Starting the successor; ends when it starts or fails.",
+      "on": {
+        "LAUNCHED": {
+          "target": "launched"
+        },
+        "SOURCE_WAIT_TIMEOUT": {
+          "target": "unknown"
+        },
+        "FAIL": {
+          "target": "failed"
+        },
+        "LAUNCH_UNCONFIRMED": {
+          "target": "unknown"
+        },
+        "ACCEPTED": {
+          "target": "sent"
+        },
+        "ACCEPTED_UNCONFIRMED": {
+          "target": "unknown"
+        }
+      }
+    },
+    "launched": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Waiting for the successor to accept; ends at acceptance, failure or timeout.",
+      "on": {
+        "DELIVERY_UNCONFIRMED": {
+          "target": "unknown"
+        },
+        "SOURCE_WAIT_TIMEOUT": {
+          "target": "unknown"
+        },
+        "FAIL": {
+          "target": "failed"
+        },
+        "LAUNCH_UNCONFIRMED": {
+          "target": "unknown"
+        },
+        "ACCEPTED": {
+          "target": "sent"
+        },
+        "ACCEPTED_UNCONFIRMED": {
+          "target": "unknown"
+        }
+      }
+    },
+    "sent": {
+      "type": "final"
+    },
+    "failed": {
+      "type": "final"
+    },
+    "unknown": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Delivery is unconfirmed; ends at a late acceptance, a terminal exit, or the sweep.",
+      "on": {
+        "FAIL": {
+          "target": "failed"
+        },
+        "LAUNCH_UNCONFIRMED": {
+          "target": "unknown"
+        },
+        "ACCEPTED": {
+          "target": "sent"
+        },
+        "ACCEPTED_UNCONFIRMED": {
+          "target": "unknown"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,46 @@
+{
+  "id": "windows-package-update",
+  "version": "1",
+  "initial": "prepared",
+  "states": {
+    "prepared": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Journal is saved; ends when promotion starts.",
+      "on": {
+        "PROMOTE": {
+          "target": "promoting"
+        }
+      }
+    },
+    "promoting": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Files are being replaced; ends when they verify or are rolled back (also by a later updater).",
+      "on": {
+        "COMPLETE": {
+          "target": "promoted"
+        },
+        "ROLLBACK": {
+          "target": "rolled_back"
+        }
+      }
+    },
+    "promoted": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Every file verified; ends when the journal is removed, or rolled back if saving this phase failed.",
+      "on": {
+        "ROLLBACK": {
+          "target": "rolled_back"
+        }
+      }
+    },
+    "rolled_back": {
+      "type": "final"
+    }
+  }
+}

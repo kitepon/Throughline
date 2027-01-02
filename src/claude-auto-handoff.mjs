@@ -46,8 +46,11 @@ import { readClaudeTerminalRemoteControl, startClaudeTerminal, startWindowsClaud
 import { composeAutoHandoffTitle } from './auto-handoff-title.mjs';
 import { forkIdentityFromEnv, readSessionKind } from './session-kind.mjs';
 import { acquireClaudeWakeClaim, claudeForwardKind, claudeForwardWaiterAlive, enqueueClaudeForward, ensureClaudeForwardInbox, holdClaudeForward, logClaudeForward, readClaudeForwardStatus, removeStaleClaudeForwards } from './claude-forward.mjs';
+import { loadFlatMachine, nextState } from './flat-machine.mjs';
 import { dataRoot } from './storage-roots.mjs';
 import { readEnvSwitch } from './env-switch.mjs';
+
+const MACHINE = loadFlatMachine(new URL('./claude-auto-handoff.machine.json', import.meta.url));
 
 export const CLAUDE_AUTO_HANDOFF_SCHEMA = 'throughline.claude-auto-handoff.v2';
 const CLI_PATH = resolve(dirname(fileURLToPath(import.meta.url)), '../bin/throughline.mjs');
@@ -482,7 +485,7 @@ export function requestClaudeAutoHandoff({
     source_session_id: sessionId,
     project_path: projectPath,
     transcript_path: payload.transcript_path ?? null,
-    state: 'requested',
+    state: MACHINE.initial,
     requested_at: now,
     updated_at: now,
     settings: null,
@@ -1107,7 +1110,7 @@ export async function stopClaudeTurnForHandoff({
     if (claimed) {
       // 依頼とモデルは worker が transcript から読む。hook の時点では、直前の発言がまだ書かれていないことがある。
       record = updateRecord(sessionId, {
-        state: 'stopped',
+        state: nextState(MACHINE, 'requested', 'TOOL_HELD'),
         error_code: null,
         stopped_tool_use_id: typeof payload.tool_use_id === 'string' ? payload.tool_use_id : null,
         transcript_path: payload.transcript_path ?? record.transcript_path ?? null,
@@ -1120,8 +1123,8 @@ export async function stopClaudeTurnForHandoff({
       try { await launchWorker(sessionId, { dir }); }
       catch (error) {
         record = updateRecord(sessionId, error.code === 'handoff_worker_start_unconfirmed'
-          ? { state: 'unknown', error_code: 'handoff_worker_start_unconfirmed' }
-          : { state: 'failed', error_code: 'handoff_worker_start_failed' }, { dir });
+          ? { state: nextState(MACHINE, 'stopped', 'WORKER_START_UNCONFIRMED'), error_code: 'handoff_worker_start_unconfirmed' }
+          : { state: nextState(MACHINE, 'stopped', 'WORKER_START_FAILED'), error_code: 'handoff_worker_start_failed' }, { dir });
       }
     }
   }
@@ -1134,7 +1137,7 @@ export async function stopClaudeTurnForHandoff({
     if (!record) return null;
   }
   if (waitTimeoutMs > 0 && ['requested', 'stopped', 'launching', 'launched'].includes(record.state)) {
-    record = updateRecord(sessionId, { state: 'unknown', error_code: 'handoff_source_wait_timeout' }, { dir });
+    record = updateRecord(sessionId, { state: nextState(MACHINE, record.state, 'SOURCE_WAIT_TIMEOUT'), error_code: 'handoff_source_wait_timeout' }, { dir });
   }
   if (failedWithoutSuccessor(record, dir)) return failedHandoffOutput(record);
   return stopOutput(record, dir);
@@ -1288,18 +1291,19 @@ export async function runClaudeAutoHandoffWorker(sessionId, {
   const update = fields => { record = updateRecord(sessionId, fields, { dir }); return record; };
   const captureFields = accepted => accepted.in_flight_turn && record.in_flight
     ? { in_flight: { ...record.in_flight, turn: accepted.in_flight_turn } } : {};
-  const fail = (code, state = 'failed', shortId = null) => {
+  const fail = (code, event = 'FAIL', shortId = null) => {
     // CLI の応答を失っても、受領があれば後継は動いている。旧い会話を解放しない。
     const accepted = readAcceptance(sessionId, record.handoff_id, dir);
     if (accepted) {
       rmSync(acceptancePath(sessionId, dir), { force: true });
-      return update({ state: platform !== 'win32' && record.remote_control?.wanted ? 'unknown' : 'sent',
+      return update({ state: nextState(MACHINE, record.state,
+        platform !== 'win32' && record.remote_control?.wanted ? 'ACCEPTED_UNCONFIRMED' : 'ACCEPTED'),
         error_code: platform !== 'win32' && record.remote_control?.wanted ? 'handoff_successor_readiness_unconfirmed' : null,
         accepted_at: accepted.accepted_at,
         ...captureFields(accepted),
         successor: { short_id: accepted.successor_session_id.slice(0, 8), session_id: accepted.successor_session_id } });
     }
-    return update({ state, error_code: code,
+    return update({ state: nextState(MACHINE, record.state, event), error_code: code,
       ...(shortId ? { successor: { short_id: shortId, session_id: null } } : {}) });
   };
 
@@ -1314,7 +1318,7 @@ export async function runClaudeAutoHandoffWorker(sessionId, {
   const inFlight = record.transcript_path ? snapshotInFlight(record, dir) : null;
   // DBへの確定は後継の最初の入力で行う。起動失敗では旧い会話の通常Stopに任せる。
   update({
-    state: 'launching',
+    state: nextState(MACHINE, 'stopped', 'LAUNCH'),
     // モデルと effort は、止めた時点の物を後継へ渡す。effort は hook の payload の値を使い、無い時だけ transcript から読む。
     settings: { ...record.settings, model: record.transcript_path ? readLatestModel(record.transcript_path) : null,
       effort: record.settings?.effort ?? (record.transcript_path ? readLatestEffort(record.transcript_path) : null) },
@@ -1335,7 +1339,7 @@ export async function runClaudeAutoHandoffWorker(sessionId, {
       update({ successor: null, terminal: { state: 'failed', pid: null, attempted_session_id: successorSessionId } });
       return fail('handoff_terminal_start_failed');
     }
-    update({ state: 'launched', terminal: { state: 'running', pid: terminal.pid },
+    update({ state: nextState(MACHINE, 'launching', 'LAUNCHED'), terminal: { state: 'running', pid: terminal.pid },
       ...(record.remote_control?.wanted ? { remote_control: { ...record.remote_control, state: 'requested' } } : {}) });
     const settle = () => {
       record = readClaudeAutoHandoff(sessionId, dir);
@@ -1346,7 +1350,7 @@ export async function runClaudeAutoHandoffWorker(sessionId, {
           try { url = readTerminalRemoteControl(successorSessionId, { env }); }
           catch (error) { process.stderr.write(`[auto-handoff] remote registration read failed: ${error.message}\n`); }
         }
-        const next = update({ state: 'sent', error_code: null, accepted_at: acceptance.accepted_at,
+        const next = update({ state: nextState(MACHINE, 'launched', 'ACCEPTED'), error_code: null, accepted_at: acceptance.accepted_at,
           ...captureFields(acceptance), successor,
           ...(url ? { remote_control: { ...record.remote_control, state: 'registered', url } } : {}) });
         rmSync(acceptancePath(sessionId, dir), { force: true });
@@ -1354,7 +1358,7 @@ export async function runClaudeAutoHandoffWorker(sessionId, {
       }
       if (terminal.exit !== null && !record.accepted_at) {
         // 本物の端末の終了を確認できた時だけ、元の道具を解放する。後継の試行IDは監査用に保持する。
-        return update({ state: 'failed', error_code: 'handoff_terminal_exited_before_accept', successor: null,
+        return update({ state: nextState(MACHINE, 'launched', 'FAIL'), error_code: 'handoff_terminal_exited_before_accept', successor: null,
           terminal: { state: 'exited', pid: terminal.pid, exit_code: terminal.exit.exitCode,
             attempted_session_id: successorSessionId } });
       }
@@ -1406,7 +1410,7 @@ export async function runClaudeAutoHandoffWorker(sessionId, {
       if (record.state === 'sent' || record.state === 'failed') return terminalResult();
       await delay(pollMs);
     }
-    update({ state: 'unknown', error_code: 'handoff_delivery_unconfirmed' });
+    update({ state: nextState(MACHINE, 'launched', 'DELIVERY_UNCONFIRMED'), error_code: 'handoff_delivery_unconfirmed' });
     // 受領が遅れた場合も、同じ端末を維持しながら追跡する。新しい後継は増やさない。
     monitor = setInterval(() => {
       try { settle(); if (record.state === 'sent' || record.state === 'failed') clearInterval(monitor); }
@@ -1432,7 +1436,7 @@ export async function runClaudeAutoHandoffWorker(sessionId, {
     }
   }
   if (launched.error) {
-    if (launched.error.code === 'ETIMEDOUT') return fail('handoff_successor_launch_unconfirmed', 'unknown', backgroundedId(launched));
+    if (launched.error.code === 'ETIMEDOUT') return fail('handoff_successor_launch_unconfirmed', 'LAUNCH_UNCONFIRMED', backgroundedId(launched));
     return fail(launched.error.code === 'ENOENT' ? 'handoff_claude_cli_unavailable' : 'handoff_successor_launch_failed');
   }
   const shortId = backgroundedId(launched);
@@ -1440,10 +1444,10 @@ export async function runClaudeAutoHandoffWorker(sessionId, {
     // 理由を端末内の worker のログに残す（指示や記憶は含まれない、起動コマンドの出力だけ）。
     process.stderr.write(`[auto-handoff] claude --bg exit=${launched.status} stdout=${JSON.stringify(`${launched.stdout ?? ''}`.slice(0, 500))} ` +
       `stderr=${JSON.stringify(`${launched.stderr ?? ''}`.slice(0, 500))}\n`);
-    if (shortId || launched.status === 0) return fail('handoff_successor_launch_unconfirmed', 'unknown', shortId);
+    if (shortId || launched.status === 0) return fail('handoff_successor_launch_unconfirmed', 'LAUNCH_UNCONFIRMED', shortId);
     return fail('handoff_successor_launch_failed');
   }
-  update({ state: 'launched', successor: { short_id: shortId, session_id: null } });
+  update({ state: nextState(MACHINE, 'launching', 'LAUNCHED'), successor: { short_id: shortId, session_id: null } });
 
   // 指示は起動時に渡してある。後継の最初の UserPromptSubmit が受領を残すのを待つ。
   for (const deadline = Date.now() + acceptTimeoutMs; Date.now() < deadline;) {
@@ -1457,7 +1461,7 @@ export async function runClaudeAutoHandoffWorker(sessionId, {
         const assistant = entries.findLast(entry => entry?.type === 'assistant');
         if (assistant?.isApiErrorMessage) {
           rmSync(acceptancePath(sessionId, dir), { force: true });
-          return update({ state: 'failed', error_code: assistant.error === 'authentication_failed'
+          return update({ state: nextState(MACHINE, 'launched', 'FAIL'), error_code: assistant.error === 'authentication_failed'
             ? 'handoff_successor_authentication_failed' : 'handoff_successor_api_failed',
             remote_control: { ...record.remote_control, state: 'failed' } });
         }
@@ -1469,13 +1473,13 @@ export async function runClaudeAutoHandoffWorker(sessionId, {
         }
       }
       rmSync(acceptancePath(sessionId, dir), { force: true });
-      return update({ state: 'sent', error_code: null, accepted_at: acceptance.accepted_at,
+      return update({ state: nextState(MACHINE, 'launched', 'ACCEPTED'), error_code: null, accepted_at: acceptance.accepted_at,
         ...captureFields(acceptance),
         successor: { short_id: shortId, session_id: acceptance.successor_session_id } });
     }
     await delay(pollMs);
   }
-  return update({ state: 'unknown', error_code: record.accepted_at
+  return update({ state: nextState(MACHINE, 'launched', 'DELIVERY_UNCONFIRMED'), error_code: record.accepted_at
     ? 'handoff_successor_readiness_unconfirmed' : 'handoff_delivery_unconfirmed' });
 }
 

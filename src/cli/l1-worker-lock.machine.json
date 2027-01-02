@@ -1,0 +1,35 @@
+{
+  "id": "l1-worker-lock",
+  "version": "1",
+  "initial": "unlocked",
+  "states": {
+    "unlocked": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "No lock file; ends when a worker creates it.",
+      "on": {
+        "ACQUIRE": {
+          "target": "locked"
+        }
+      }
+    },
+    "locked": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "A worker holds the lock; ends when it releases it. A stale lock is reclaimed.",
+      "on": {
+        "RELEASE": {
+          "target": "unlocked"
+        },
+        "RECLAIM_STALE": {
+          "target": "locked"
+        },
+        "CONTENDED": {
+          "target": "locked"
+        }
+      }
+    }
+  }
+}

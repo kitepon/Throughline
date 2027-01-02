@@ -34,18 +34,7 @@ Both changes are additive, wire v2 of `observer-read` only. `observer-check` res
 
 ## Data flow
 
-```mermaid
-flowchart LR
-  C[consumer cursor] --> P[readObserverTurnPage]
-  P -->|valid| D[delta turns]
-  P -->|invalid: reason| X[resync_required + reason]
-  X --> S[consumer: --since-completed-at lastCompletedAt]
-  S --> P2[readObserverTurnPage sinceCompletedAt]
-  P2 --> A[claudeCandidates + codexCandidates]
-  A --> M[merge entries completed_at > T, oldest first]
-  M --> Q[per-conversation readCompletedPairProjection]
-  Q --> O[turns + historyTruncated + throughCursor if complete]
-```
+Diagram: run `diagrams show projections_observer_check`.
 
 ## Consequences
 

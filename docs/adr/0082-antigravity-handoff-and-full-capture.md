@@ -41,21 +41,8 @@ hand memory to a new conversation, accept `/tl`, keep tool I/O (L3) and summariz
 
 ## State
 
-| state | event | next |
-| --- | --- | --- |
-| no baton | Stop, last input `/tl` | baton(project, this conversation) |
-| baton | same conversation `/tl` again | baton timestamp replaced |
-| baton | new conversation SessionStart, baton older than the session, within TTL | baton consumed, predecessor merged, memory injected |
-| baton | SessionStart of subagent or fork | unchanged |
-| baton | resume of an existing conversation | no event, unchanged |
-| baton | TTL passed | discarded by the next consumer |
-| consumed | injection output lost or hook killed | memory stays merged in the DB under the new conversation; `recall` reads it; no re-injection |
-| merged predecessor | the old conversation continues | its turns are stored under the successor |
-| consumed | SessionStart replayed for the same conversation | `{}`, no second injection |
-| baton | CLI or machine restart | baton kept in the DB |
-| no baton | `/tl` turn cancelled or failed | baton written anyway; that turn adds no pair, earlier turns are handed over |
-| any | Stop cannot resolve `merged_into` or write L2 | L2 transaction rolls back; no L3 or L1 |
-| L2 committed | L3 or L1 fails | L2 kept; diagnostic recorded; the conversation continues |
-| any | hook failure | conversation continues; fixed diagnostic code, no conversation text |
+State machines: [baton.machine.json](../../src/baton.machine.json) and [session-kind.machine.json](../../src/session-kind.machine.json).
+
+A second `/tl` from the same conversation replaces the baton timestamp. A resumed conversation gets no event and changes nothing. If the injection output is lost or the hook is killed after the baton is consumed, the memory stays merged under the new conversation, `recall` reads it and nothing is injected again. If the merged predecessor continues, its turns are stored under the successor. A cancelled or failed `/tl` turn still writes the baton; that turn adds no pair and earlier turns are handed over. When Stop cannot resolve `merged_into` or write L2, the L2 transaction rolls back and no L3 or L1 follows; when L3 or L1 fails, L2 is kept and a diagnostic is recorded. A hook failure leaves the conversation running and records a fixed diagnostic code without conversation text.
 
 Restart of the CLI or machine keeps the baton in the DB; there is no in-memory state.

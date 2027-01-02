@@ -1,0 +1,135 @@
+model {
+  capture = module 'capture' {
+    description 'Captures conversation turns from every host, summarises them and stores remote transcripts.'
+
+    p_transcript = port 'transcript' { metadata { entry ['src/transcript-reader.mjs', 'src/transcript-usage.mjs'] } }
+    p_codex_capture = port 'codex capture' { metadata { entry ['src/codex-capture.mjs', 'src/codex-capture-cursor.mjs', 'src/codex-rollout-memory.mjs'] } }
+    p_codex_threads = port 'codex threads' { metadata { entry ['src/codex-thread-index.mjs', 'src/codex-thread-identity.mjs'] } }
+    p_codex_usage = port 'codex usage' { metadata { entry 'src/codex-usage.mjs' } }
+    p_l1_summary = port 'l1 summary' { metadata { entry ['src/l1-step.mjs', 'src/haiku-summarizer.mjs'] } }
+    p_l3_summary = port 'l3 summary' { metadata { entry 'src/l3-summary.mjs' } }
+    p_receipts = port 'receipts' { metadata { entry 'src/completed-turn-receipts.mjs' } }
+    p_turn_processor = port 'turn processor' { metadata { entry 'src/turn-processor.mjs' } }
+    p_remote_ingest = port 'remote ingest' { metadata { entry 'src/remote-ingest.mjs' } }
+    p_body_digest = port 'body digest' { metadata { entry 'src/body-digest.mjs' } }
+    p_token_estimator = port 'token estimator' { metadata { entry 'src/token-estimator.mjs' } }
+    p_turn_start = port 'turn start' { metadata { entry 'src/turn-start.mjs' } }
+    p_turn_backfill = port 'turn backfill' { metadata { entry 'src/turn-backfill.mjs' } }
+    p_recursion_guard = port 'recursion guard' { metadata { entry 'src/l1-recursion-guard.mjs' } }
+    p_l1_worker_cli = port 'l1 worker cli' { metadata { entry 'src/cli/l1-worker.mjs' } }
+    p_codex_hook_cli = port 'codex hook cli' { metadata { entry 'src/cli/codex-hook.mjs' } }
+    p_codex_capture_cli = port 'codex capture cli' { metadata { entry 'src/cli/codex-capture.mjs' } }
+    p_codex_summarize_cli = port 'codex summarize cli' { metadata { entry 'src/cli/codex-summarize.mjs' } }
+    p_turn_ingest = port 'turn ingest' { metadata { entry ['src/cli/turn-ingest.mjs', 'src/turn-ingest.mjs'] } }
+    p_spike_writer = port 'spike writer' { metadata { entry 'src/spike-transcript-writer.mjs' } }
+
+    transcript = part 'transcript' { metadata { source ['src/transcript-reader.mjs', 'src/transcript-usage.mjs', 'src/body-digest.mjs', 'src/token-estimator.mjs', 'src/turn-start.mjs'] } }
+    turns = part 'turns' { metadata { source ['src/turn-backfill.mjs', 'src/turn-processor.mjs', 'src/turn-ingest.mjs', 'src/detail-backfill.mjs', 'src/cli/turn-ingest.mjs', 'src/completed-turn-receipts.mjs', 'src/spike-transcript-writer.mjs'] } }
+    summaries = part 'summaries' { metadata { source ['src/l3-summary.mjs', 'src/l1-step.mjs', 'src/l1-recursion-guard.mjs', 'src/l1-worker-trigger.mjs', 'src/l1-backend-recovery.mjs', 'src/haiku-summarizer.mjs', 'src/cli/l1-worker.mjs'] } }
+    codex = part 'codex' { metadata { source ['src/codex-capture.mjs', 'src/codex-capture-cursor.mjs', 'src/codex-thread-identity.mjs', 'src/codex-thread-index.mjs', 'src/codex-rollout-memory.mjs', 'src/codex-usage.mjs', 'src/codex-usage-tracker.mjs', 'src/cli/codex-capture.mjs', 'src/cli/codex-hook.mjs', 'src/cli/codex-summarize.mjs'] } }
+    remote = part 'remote' { metadata { source ['src/remote-ingest.mjs'] } }
+    remote_stores = store 'remote-transcripts/*.sqlite'
+    completed_receipts = store 'completed-turn receipts'
+    l1_recovery_file = store 'l1-backend-recovery.json'
+    l1_worker_locks = store 'l1-workers/*.lock'
+  }
+
+  capture.codex -[calls]-> capture.summaries
+  capture.codex -[calls]-> capture.transcript
+  capture.codex -[calls]-> continuation.p_codex_auto
+  capture.codex -[calls]-> hosts.p_codex_host_state
+  capture.codex -[calls]-> hosts.p_identity
+  capture.codex -[calls]-> lifecycle.p_state_file
+  capture.codex -[calls]-> lifecycle.p_vscode_task
+  capture.codex -[calls]-> os-runtime.p_host_homes
+  capture.codex -[calls]-> os-runtime.p_logging
+  capture.codex -[calls]-> os-runtime.p_project_path
+  capture.codex -[calls]-> runtime-errors.p_store
+  capture.codex -[calls]-> storage.p_db
+  capture.codex -[calls]-> storage.p_prune_watermark
+  capture.codex -[calls]-> storage.p_session_kind
+  capture.remote -[calls]-> capture.summaries
+  capture.remote -[calls]-> capture.transcript
+  capture.remote -[calls]-> capture.turns
+  capture.remote -[calls]-> hosts.p_identity
+  capture.remote -[calls]-> os-runtime.p_logging
+  capture.remote -[calls]-> os-runtime.p_storage_roots
+  capture.remote -[calls]-> os-runtime.p_windows_acl
+  capture.remote -[calls]-> projections.p_handoff_context_cli
+  capture.remote -[calls]-> storage.p_db
+  capture.remote -[calls]-> storage.p_prune_watermark
+  capture.remote -[calls]-> storage.p_session_kind
+  capture.summaries -[calls]-> hosts.p_adapters
+  capture.summaries -[calls]-> os-runtime.p_flat_machine
+  capture.summaries -[calls]-> os-runtime.p_host_homes
+  capture.summaries -[calls]-> os-runtime.p_logging
+  capture.summaries -[calls]-> os-runtime.p_private_fs
+  capture.summaries -[calls]-> os-runtime.p_process_spawn
+  capture.summaries -[calls]-> os-runtime.p_storage_roots
+  capture.summaries -[calls]-> storage.p_db
+  capture.transcript -[calls]-> continuation.p_claude_forward
+  capture.transcript -[calls]-> hosts.p_adapters
+  capture.transcript -[calls]-> os-runtime.p_env_constants
+  capture.transcript -[calls]-> os-runtime.p_jsonl_lines
+  capture.turns -[calls]-> capture.summaries
+  capture.turns -[calls]-> capture.transcript
+  capture.turns -[calls]-> continuation.p_claude_auto
+  capture.turns -[calls]-> hosts.p_adapters
+  capture.turns -[calls]-> hosts.p_identity
+  capture.turns -[calls]-> lifecycle.p_state_file
+  capture.turns -[calls]-> lifecycle.p_vscode_task
+  capture.turns -[calls]-> os-runtime.p_jsonl_lines
+  capture.turns -[calls]-> os-runtime.p_logging
+  capture.turns -[calls]-> os-runtime.p_project_path
+  capture.turns -[calls]-> os-runtime.p_storage_roots
+  capture.turns -[calls]-> os-runtime.p_windows_acl
+  capture.turns -[calls]-> projections.p_handoff_record
+  capture.turns -[calls]-> runtime-errors.p_store
+  capture.turns -[calls]-> storage.p_db
+  capture.turns -[calls]-> storage.p_prune_watermark
+  capture.turns -[calls]-> storage.p_session_kind
+  capture.turns -[calls]-> storage.p_session_merger
+  capture.remote -[writes]-> capture.remote_stores { metadata { caller 'src/remote-ingest.mjs#ingestRemoteTranscript' } }
+  capture.turns -[writes]-> capture.completed_receipts { metadata { caller 'src/completed-turn-receipts.mjs#writeCompletedTurnReceipts' } }
+  capture.summaries -[writes]-> capture.l1_recovery_file { metadata { caller 'src/l1-backend-recovery.mjs#write' } }
+  capture.summaries -[writes]-> capture.l1_worker_locks { metadata { caller 'src/cli/l1-worker.mjs#acquireL1WorkerLock' } }
+}
+
+views {
+  view capture_function of capture {
+    title 'capture'
+    include *, * -> capture, capture -> *
+  }
+
+  dynamic view capture_stop_turn {
+    title 'Claude Stop hook'
+    capture.turns -> capture.transcript 'read the transcript'
+    capture.turns -> storage.p_db 'save bodies and details'
+    capture.turns -> capture.summaries 'trigger the L1 worker'
+    capture.summaries -> capture.l1_worker_locks 'one worker per key'
+    capture.summaries -> capture.l1_recovery_file 'note backend failure or success'
+    capture.turns -> capture.completed_receipts 'receipt of the completed turn'
+  }
+
+  dynamic view capture_codex_hook {
+    title 'Codex hook capture'
+    capture.codex -> capture.summaries 'L1 and recovery note for older turns'
+    capture.codex -> storage.p_db 'save bodies, details and the read cursor'
+    capture.codex -> continuation.p_codex_auto 'automatic continuation, when turned on'
+  }
+
+  dynamic view capture_remote_ingest {
+    title 'remote-ingest from BellTeam'
+    capture.remote -> capture.remote_stores 'one BEGIN IMMEDIATE: clone label, source bytes, bodies, cursor'
+    capture.remote -> capture.transcript 'parse the entries'
+    capture.remote -> storage.p_session_kind 'fork or clone label'
+    capture.remote -> capture.summaries 'L3 and L1 after the ACK'
+  }
+
+  dynamic view capture_turn_ingest {
+    title 'turn-ingest from a seat'
+    capture.turns -> storage.p_db 'sessions, label and bodies in one transaction'
+    capture.turns -> storage.p_prune_watermark 'skip turns that were pruned'
+    capture.turns -> capture.summaries 'L1 worker when more than 20 turns wait'
+  }
+}

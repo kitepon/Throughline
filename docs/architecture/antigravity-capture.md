@@ -4,7 +4,7 @@ Throughline owns capture, handoff and projection. Antigravity CLI owns the sourc
 events and skills. A standalone installation manages the `throughline` group in
 `~/.gemini/config/hooks.json` and the `tl` skill. BellTeam Runtime is the sole writer of the shared
 hook file on managed seats and installs the same group from Throughline's E1 descriptor by passing
-`--antigravity`. Decisions and the state table are in
+`--antigravity`. Decisions are in
 [ADR 0082](../adr/0082-antigravity-handoff-and-full-capture.md), amended by
 [ADR 0086](../adr/0086-antigravity-joined-messages-and-whole-outputs.md).
 
@@ -20,21 +20,7 @@ hook file on managed seats and installs the same group from Throughline's E1 des
 
 ## Data flow
 
-```mermaid
-flowchart LR
-  Install[Standalone installer or managed E1 writer] --> Hooks[Native SessionStart and Stop group]
-  Installer[install] --> Skill[tl skill]
-  New[New conversation] -->|SessionStart| Start[session-start]
-  Start -->|consume baton, merge| DB[(Throughline DB)]
-  Start -->|systemMessage| New
-  Conversation[Conversation] -->|/tl via skill| Conversation
-  Conversation -->|Stop| Capture[stop]
-  Transcript[Antigravity JSONL and steps/n/output.txt] --> Capture
-  Transcript --> Recapture[antigravity-capture]
-  Recapture -->|L2, L3| DB
-  Capture -->|baton, L2, L3, L1| DB
-  DB --> Context[handoff-context v1 / recall / detail]
-```
+Diagram: run `diagrams show hosts_antigravity_capture`.
 
 ## Capture boundary
 

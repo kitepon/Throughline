@@ -86,17 +86,7 @@ Claude session (`remote-claude-<sha256>`). The label is set before the bodies, a
 acknowledged and creates no main session. `remote-handoff-context` and `detail --clone --bot` need no change. These turns have no L3.
 Past the 20-turn window L1 is written by `claude`, as for the line form: the harness is not in the request.
 
-```mermaid
-flowchart LR
-  Read[aiterm-transcript-read turns] --> Exec[BellTeam execution]
-  Exec -->|remote-ingest, turns form| Tx[ingestRemoteTurns: BEGIN IMMEDIATE]
-  Tx --> Label{fork or clone label}
-  Label -->|refused| Conflict[E_CLONE_SESSION_CONFLICT, rolled back]
-  Label -->|set, or main| Upsert[upsert pairs by turnNumber]
-  Upsert --> Store[(per-Bot store: sessions, bodies)]
-  Store --> Ack[ACK cursor, then L1 if needed]
-  Store -->|main only| Handoff[remote-handoff-context]
-```
+Diagram: run `diagrams show capture_remote_ingest`.
 
 ## Seat clones
 
@@ -113,35 +103,11 @@ gives the empty notice with exit 0.
 
 ### Clone function and data flow
 
-```mermaid
-flowchart TD
-  Exec[BellTeam execution] -->|argv, then one JSON object| Cli{remote-context: flag and body agree}
-  Cli -->|no| Input[E_REMOTE_INPUT, store not opened]
-  Cli -->|yes| Tx[ingestRemoteTranscript: BEGIN IMMEDIATE]
-  Tx --> Mark{registerCloneSession, before the byte range is compared}
-  Mark -->|refused| Conflict[E_CLONE_SESSION_CONFLICT, rolled back]
-  Mark -->|marked| Range{byte range}
-  Range -->|gap or conflict| Cursor[expectedCursor, rolled back]
-  Range -->|already stored| Ack[ACK, nothing added]
-  Range -->|new bytes| Store[(per-Bot store: clone row, source, bodies, cursor)]
-  Store --> Done[ACK, then L3 and L1 as for main]
-  Store -->|clone rows excluded| Handoff[remote-handoff-context]
-  Store -->|read-only| Detail[detail --clone id --bot bot]
-```
+Diagram: run `diagrams show capture_remote_ingest`.
 
 ### Clone session state
 
-```mermaid
-stateDiagram-v2
-  [*] --> clone: --clone
-  [*] --> main: no flag
-  [*] --> fork: --fork
-  main --> clone: --clone, no bodies stored yet
-  main --> main: --clone with bodies stored, refused
-  fork --> fork: --clone, refused
-  clone --> clone: same cloneId, or no flag - appended
-  clone --> clone: another cloneId, refused
-```
+State machine: [session-kind.machine.json](../../src/session-kind.machine.json). `--clone` is refused on a main session with bodies already stored, on a fork, and with another `cloneId`; the same `cloneId`, or no flag, appends.
 
 The label is checked on every `--clone` call, also when all bytes are already stored:
 `ready` always means "stored as this clone".

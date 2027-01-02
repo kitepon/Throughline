@@ -1,0 +1,32 @@
+{
+  "id": "grok-event-claim",
+  "version": "1",
+  "initial": "absent",
+  "states": {
+    "absent": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "No claim file; ends when a process creates it.",
+      "on": {
+        "CLAIM": {
+          "target": "claimed"
+        }
+      }
+    },
+    "claimed": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "The event is taken; ends when the old claim file is swept.",
+      "on": {
+        "DUPLICATE": {
+          "target": "claimed"
+        },
+        "EXPIRE_CLEANUP": {
+          "target": "absent"
+        }
+      }
+    }
+  }
+}

@@ -18,27 +18,9 @@ Throughlineは5つのhostを捕捉する。Claude Code・Codex・Grok・Cursor�
 
 ## 手動の新スレッド引継ぎ
 
-```mermaid
-flowchart TD
-  CLI[codex-handoff-start: argv / 任意memo stdin EOF] --> DB[getDb / 明示session又は同project最新Codex]
-  DB --> Record[buildHandoffRecord / renderCodexNewThreadHandoff]
-  Record --> Smoke[buildCodexHandoffSmoke: 構造と文字数]
-  Smoke -->|not-ready| Reject[not-readyと案内 / exit1 / native作用なし]
-  Smoke -->|ready / executeなし| Plan[案内と任意prompt / exit0]
-  Smoke -->|ready / executeあり| Runtime[resolveCodexRuntime: 明示実体又は表示host]
-  Runtime --> Start[app-server initialize / thread.start]
-  Start --> ID[返却thread IDの形を検証]
-  ID --> Inject[新threadへdeveloper itemを注入]
-  Inject --> Close[finally: 接続子processを閉じる]
-  Close --> Open[Desktop又はVSCode URL / macOS Terminal / none / manual]
-  Open --> Result[started又はstarted-unverified / JSON又はtext]
-  Start -->|応答失敗 / 不明| Unknown[throw / 既作成threadの自動削除・再作成なし]
-  Inject -->|応答失敗 / 不明| Unknown
-  Unknown --> FailClose[finally close / callerへ例外を返す]
-  Result -.-> Human[利用者がモデル開始 / 業務完了 / 表示確認]
-```
+図は `diagrams show codex_manual_handoff_start` で表示する。
 
-図の`thread.start`は実protocolの`thread/start`を表す。手動CLIは`delivery=developer-item`で呼び、`turn/start`を送らない。`started`でも`turnStatus=not-started`であり、モデルによる引継ぎ記憶の利用・業務完了を証明しない。`none`は表示を要求しない成功、非macOSのCLIは手動案内、URL handlerの終了0も画面反映の証明とは別である。
+手動CLIは`delivery=developer-item`で呼び、`turn/start`を送らない。`started`でも`turnStatus=not-started`であり、モデルによる引継ぎ記憶の利用・業務完了を証明しない。`none`は表示を要求しない成功、非macOSのCLIは手動案内、URL handlerの終了0も画面反映の証明とは別である。
 
 | 実file/関数 | 入力・所有・返却と副作用 | 契約・限界 |
 | --- | --- | --- |
@@ -53,27 +35,7 @@ flowchart TD
 
 ## 同一threadのtrim
 
-```mermaid
-flowchart TD
-  Input[trim: argv / host identity / memo stdin EOF] --> Source[getDbと任意Codex rolloutの現在turn集合]
-  Source --> Plan[buildTrimPlan: rollback数 / DB記憶 / restore診断]
-  Plan -->|dry-run| Preview[planと表示用だけ短縮したpreview]
-  Plan --> Action{明示preflight又はexecute}
-  Action --> Guard[Codex / thread ID / plan / rollback数を確認]
-  Guard -->|executeだけ| Memory[throughline-dbの注入可能記憶を確認]
-  Guard -->|preflight| Read[app-server read / resume]
-  Memory --> Read
-  Read --> Count[turn数の診断 / readとresume一致時だけ差分補正]
-  Count -->|preflight| NoMutation[rollback request preview / rollbackとinjectは送らない]
-  Count -->|execute| Rollback[thread.rollback]
-  Rollback --> Inject[thread.inject_items: developer memory]
-  Inject --> Poll[有限thread.read: 注入後turn数の可視性]
-  Poll --> Durable[有限rollout再読: 新rollbackと注入記録]
-  Durable --> Classify[durable-verified / sent-live-only / unverified]
-  Rollback -->|後続失敗 / 応答不明| Partial[既作用は戻さずthrow / 自動再送なし]
-  Inject -->|後続失敗 / 応答不明| Partial
-  Classify -.-> Model[モデル可視性 / 再接続 / UIは別確認]
-```
+図は `diagrams show codex_manual_trim` で表示する。
 
 `thread.rollback`/`thread.inject_items`は実protocolのslash名を短縮表記した。preflightでも`thread/resume`と接続process起動は行うため、無作用ではない。trimは`turn/start`を送らず、Throughline記憶を削除する処理でもない。DB記憶と外部rolloutは所有が異なり、rollout previewがあってもDB記憶無しのexecuteは注入前に拒否する。
 
@@ -88,23 +50,7 @@ Codex hookは捕捉とmonitor状態の更新だけを行い、trimや新thread�
 
 ## app-server通信と診断の証明範囲
 
-```mermaid
-flowchart TD
-  Caller[手動引継ぎ / trim / 明示診断CLI] --> Build[公開request builder: 引数検証]
-  Build --> Client[startAppServerClient / portable spawn / stdio]
-  Client --> Pending[request IDごとのPromiseとdeadline]
-  Pending --> Wire[JSON一行をstdinへwrite]
-  Wire --> Parse[stdoutをLFで分解 / parseAppServerLine]
-  Parse -->|同じIDのresponse又はerror| Settle[成功resolve又はreject]
-  Parse -->|notification| Events[履歴とpredicate waiterへ]
-  Parse -->|不正line| Ignore[無視 / deadlineへ]
-  Client --> Exit[spawn error / process exit / overall期限のSIGTERM]
-  Exit --> Reject[残pendingへreject]
-  Settle --> Return[呼出元の結果分類]
-  Events --> Return
-  Return --> Finally[finally close: SIGTERM / stdin destroy / exit又は1秒待ち]
-  Finally -.-> Remote[外部thread状態や実UIの後始末は保証しない]
-```
+図は `diagrams show codex_manual_function` で表示する。
 
 | 実file/関数 | 責任 | 契約・限界 |
 | --- | --- | --- |
@@ -113,7 +59,7 @@ flowchart TD
 | 同:startAppServerClient/initializeThroughlineAppServerClient/collectAgentText | requestとnotificationの相関、要求/全体期限、stderr返却時4000字へ短縮。finallyは子接続processの終了を要求 | AbortSignal/公開cancel APIなし。closeは1秒後に返り得て、SIGKILLや外部turn取消ではない |
 | 同:summarizeAppServerStderr | 同turnのunknown-item警告を集約し既定の文字上限へ短縮 | 表示用返却の制限であり、受信中bufferのhard上限ではない |
 | 同:compareTurnCounts/resolveRollbackTurnsForAppServer | match/mismatch/unchecked/unknownとrollback数を返す | expected値を検証し、read/resume一致時だけ差分調整してread数を上限にする。count mismatchは診断でありgateではない |
-| 同:runCodexNewThreadHandoff/runCodexDeveloperMemoryInject/runCodexTrimPreflight/runCodexTrimExecution | 上2図のnative作用とfinally closeを所有。各順序の中間確定は外部Codex所有 | 自動継続の永続unknown台帳と同じ契約ではない。通信例外から外部の未作用は断定できない |
+| 同:runCodexNewThreadHandoff/runCodexDeveloperMemoryInject/runCodexTrimPreflight/runCodexTrimExecution | 手動引継ぎとtrimのnative作用とfinally closeを所有。各順序の中間確定は外部Codex所有 | 自動継続の永続unknown台帳と同じ契約ではない。通信例外から外部の未作用は断定できない |
 | 同:runCodexThreadRestoreSmoke/readCodexThreadWithFreshAppServer/listAllCodexThreadTurns/compareRestoreTurnCounts | fresh processを複数cycle起動しread/resume/turns-listを有限pageで検査。page上限時はcomplete=false | process再起動の範囲の証明だけでrestartSafe=false。一覧打切りは完全読取ではない |
 | 同:inspectAppServerRestoreTextMatches/findNeedleLocationsInValue/classifyResponseTextLocation/summarizeAppServerRestoreTextMatches | retained textの位置をdirect本文/replacement_historyと引用tool出力に分ける | 一致探索と位置最大20件は診断であり、モデルの非可視性の証明ではない |
 | 同:runCodexModelVisibilitySmoke/runCodexRollbackModelVisiblePrepare/runCodexRollbackModelVisibleVerify | opt-in CLIから注入/モデルターン又はcontrolled rollbackを行いmarkerを観測 | gateはhelperでなくCLIが持つ |

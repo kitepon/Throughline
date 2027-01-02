@@ -1,0 +1,19 @@
+{
+  "owner": "リヴァリン",
+  "botId": "bot-220e0f1b",
+  "external": false,
+  "source": [
+    "src/hosts/identity.mjs",
+    "src/hosts/index.mjs",
+    "src/hosts/claude.mjs",
+    "src/hosts/codex.mjs",
+    "src/hosts/grok.mjs",
+    "src/hosts/cursor.mjs",
+    "src/hosts/antigravity.mjs",
+    "src/hosts/hook-commands.mjs",
+    "src/hosts/codex-handoff-state.mjs",
+    "src/hosts/codex-hook-diagnosis.mjs",
+    "src/cli/antigravity-capture.mjs",
+    "src/hosts/grok-event-claim.machine.json"
+  ]
+}

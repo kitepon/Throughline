@@ -1,0 +1,132 @@
+model {
+  continuation = module 'continuation' {
+    description 'Carries a conversation into a new session: first prompt handoff and automatic continuation.'
+
+    p_session_start = port 'session start' { metadata { entry 'src/session-start.mjs' } }
+    p_prompt_submit = port 'prompt submit' { metadata { entry 'src/prompt-submit.mjs' } }
+    p_handoff_executor = port 'handoff executor' { metadata { entry 'src/handoff-executor.mjs' } }
+    p_claude_auto = port 'claude auto' { metadata { entry 'src/claude-auto-handoff.mjs' } }
+    p_claude_auto_config = port 'claude auto config' { metadata { entry 'src/claude-auto-handoff-config.mjs' } }
+    p_claude_pre_compact = port 'claude pre compact' { metadata { entry 'src/claude-pre-compact.mjs' } }
+    p_claude_pre_tool_use = port 'claude pre tool use' { metadata { entry 'src/claude-pre-tool-use.mjs' } }
+    p_claude_forward = port 'claude forward' { metadata { entry 'src/claude-forward.mjs' } }
+    p_claude_forward_wait = port 'claude forward wait' { metadata { entry 'src/claude-forward-wait.mjs' } }
+    p_codex_auto = port 'codex auto' { metadata { entry 'src/codex-auto-handoff.mjs' } }
+    p_auto_handoff_cli = port 'auto handoff cli' { metadata { entry 'src/cli/auto-handoff.mjs' } }
+    p_grok_continue_cli = port 'grok continue cli' { metadata { entry 'src/cli/grok-continue.mjs' } }
+    p_grok_history_inject = port 'grok history inject' { metadata { entry 'src/grok-history-inject.mjs' } }
+
+    first_handoff = part 'first handoff' { metadata { source ['src/session-start.mjs', 'src/prompt-submit.mjs', 'src/handoff-executor.mjs', 'src/auto-handoff-title.mjs', 'src/grok-history-inject.mjs', 'src/cli/grok-continue.mjs'] } }
+    claude_auto = part 'claude auto' { metadata { source ['src/claude-auto-handoff.mjs', 'src/claude-auto-handoff-config.mjs', 'src/claude-pre-compact.mjs', 'src/claude-pre-tool-use.mjs', 'src/cli/auto-handoff.mjs'] } }
+    claude_forward = part 'claude forward' { metadata { source ['src/claude-forward.mjs', 'src/claude-forward-wait.mjs'] } }
+    codex_auto = part 'codex auto' { metadata { source ['src/codex-auto-handoff.mjs', 'src/codex-auto-handoff-config.mjs', 'src/codex-auto-handoff-memory.mjs'] } }
+    ledger = part 'ledger' { metadata { source ['src/codex-auto-handoff-store.mjs'] } }
+    claude_handoff_records = store 'claude-auto-handoff/*.json'
+    claude_forward_inbox = store 'claude-forward/*'
+    codex_handoff_ledger = store 'codex_handoffs rows'
+  }
+
+  continuation.claude_auto -[calls]-> capture.p_recursion_guard
+  continuation.claude_auto -[calls]-> capture.p_transcript
+  continuation.claude_auto -[calls]-> capture.p_turn_backfill
+  continuation.claude_auto -[calls]-> continuation.claude_forward
+  continuation.claude_auto -[calls]-> continuation.codex_auto
+  continuation.claude_auto -[calls]-> continuation.first_handoff
+  continuation.claude_auto -[calls]-> continuation.ledger
+  continuation.claude_auto -[calls]-> hosts.p_adapters
+  continuation.claude_auto -[calls]-> hosts.p_identity
+  continuation.claude_auto -[calls]-> lifecycle.p_install_cli
+  continuation.claude_auto -[calls]-> os-runtime.p_decision_log
+  continuation.claude_auto -[calls]-> os-runtime.p_env_constants
+  continuation.claude_auto -[calls]-> os-runtime.p_flat_machine
+  continuation.claude_auto -[calls]-> os-runtime.p_logging
+  continuation.claude_auto -[calls]-> os-runtime.p_process_spawn
+  continuation.claude_auto -[calls]-> os-runtime.p_project_path
+  continuation.claude_auto -[calls]-> os-runtime.p_storage_roots
+  continuation.claude_auto -[calls]-> os-runtime.p_terminals
+  continuation.claude_auto -[calls]-> runtime-errors.p_store
+  continuation.claude_auto -[calls]-> storage.p_db
+  continuation.claude_auto -[calls]-> storage.p_session_kind
+  continuation.claude_auto -[calls]-> storage.p_session_merger
+  continuation.claude_forward -[calls]-> capture.p_recursion_guard
+  continuation.claude_forward -[calls]-> continuation.claude_auto
+  continuation.claude_forward -[calls]-> os-runtime.p_logging
+  continuation.claude_forward -[calls]-> os-runtime.p_storage_roots
+  continuation.claude_forward -[calls]-> runtime-errors.p_store
+  continuation.codex_auto -[calls]-> capture.p_codex_capture
+  continuation.codex_auto -[calls]-> capture.p_codex_threads
+  continuation.codex_auto -[calls]-> capture.p_l1_summary
+  continuation.codex_auto -[calls]-> continuation.first_handoff
+  continuation.codex_auto -[calls]-> continuation.ledger
+  continuation.codex_auto -[calls]-> hosts.p_codex_host_state
+  continuation.codex_auto -[calls]-> os-runtime.p_flat_machine
+  continuation.codex_auto -[calls]-> os-runtime.p_logging
+  continuation.codex_auto -[calls]-> os-runtime.p_open_url
+  continuation.codex_auto -[calls]-> os-runtime.p_process_spawn
+  continuation.codex_auto -[calls]-> os-runtime.p_project_path
+  continuation.codex_auto -[calls]-> os-runtime.p_shell
+  continuation.codex_auto -[calls]-> os-runtime.p_storage_roots
+  continuation.codex_auto -[calls]-> storage.p_db
+  continuation.first_handoff -[calls]-> capture.p_recursion_guard
+  continuation.first_handoff -[calls]-> capture.p_spike_writer
+  continuation.first_handoff -[calls]-> capture.p_turn_backfill
+  continuation.first_handoff -[calls]-> continuation.claude_auto
+  continuation.first_handoff -[calls]-> continuation.claude_forward
+  continuation.first_handoff -[calls]-> hosts.p_adapters
+  continuation.first_handoff -[calls]-> hosts.p_identity
+  continuation.first_handoff -[calls]-> lifecycle.p_state_file
+  continuation.first_handoff -[calls]-> lifecycle.p_vscode_task
+  continuation.first_handoff -[calls]-> os-runtime.p_decision_log
+  continuation.first_handoff -[calls]-> os-runtime.p_env_constants
+  continuation.first_handoff -[calls]-> os-runtime.p_jsonl_lines
+  continuation.first_handoff -[calls]-> os-runtime.p_logging
+  continuation.first_handoff -[calls]-> os-runtime.p_shell
+  continuation.first_handoff -[calls]-> os-runtime.p_storage_roots
+  continuation.first_handoff -[calls]-> os-runtime.p_terminals
+  continuation.first_handoff -[calls]-> projections.p_handoff_context_cli
+  continuation.first_handoff -[calls]-> projections.p_resume_context
+  continuation.first_handoff -[calls]-> runtime-errors.p_store
+  continuation.first_handoff -[calls]-> storage.p_baton
+  continuation.first_handoff -[calls]-> storage.p_db
+  continuation.first_handoff -[calls]-> storage.p_pending_handoff
+  continuation.first_handoff -[calls]-> storage.p_session_kind
+  continuation.first_handoff -[calls]-> storage.p_session_merger
+  continuation.ledger -[calls]-> os-runtime.p_project_path
+  continuation.claude_auto -[writes]-> continuation.claude_handoff_records { metadata { caller 'src/claude-auto-handoff.mjs#writeJsonPrivate' } }
+  continuation.claude_forward -[writes]-> continuation.claude_forward_inbox { metadata { caller 'src/claude-forward.mjs#writeClaudeForward' } }
+  continuation.ledger -[writes]-> continuation.codex_handoff_ledger { metadata { caller 'src/codex-auto-handoff-store.mjs#requestAutoHandoff' } }
+}
+
+views {
+  view continuation_function of continuation {
+    title 'continuation'
+    include *, * -> continuation, continuation -> *
+  }
+
+  dynamic view continuation_first_handoff {
+    title 'First prompt handoff'
+    continuation.first_handoff -> storage.p_pending_handoff 'consume the pending handoff'
+    continuation.first_handoff -> storage.p_baton 'consume or discard the baton'
+    continuation.first_handoff -> storage.p_session_merger 'merge the predecessor'
+    continuation.first_handoff -> capture.p_turn_backfill 'backfill missing turns'
+    continuation.first_handoff -> projections.p_resume_context 'context text within the budget'
+    continuation.first_handoff -> hosts.p_adapters 'deliver to the host'
+  }
+
+  dynamic view continuation_claude_auto {
+    title 'Claude automatic continuation'
+    continuation.claude_auto -> continuation.claude_handoff_records 'requested, stopped, launching, launched, sent, failed or unknown'
+    continuation.claude_auto -> os-runtime.p_process_spawn 'start the successor or wake it'
+    continuation.claude_auto -> storage.p_session_merger 'successor accepts and merges'
+    continuation.claude_auto -> continuation.claude_forward 'forward later input to the successor'
+    continuation.claude_forward -> continuation.claude_forward_inbox 'queued input'
+  }
+
+  dynamic view continuation_codex_auto {
+    title 'Codex automatic continuation'
+    continuation.codex_auto -> continuation.ledger 'record each step of the handoff'
+    continuation.ledger -> continuation.codex_handoff_ledger 'codex_handoffs row'
+    continuation.codex_auto -> capture.p_codex_capture 'freeze the memory of the source thread'
+    continuation.codex_auto -> os-runtime.p_open_url 'open the new thread'
+  }
+}

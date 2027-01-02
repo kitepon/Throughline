@@ -1,0 +1,29 @@
+{
+  "owner": "リヴァリン",
+  "botId": "bot-220e0f1b",
+  "external": false,
+  "source": [
+    "src/handoff-record.mjs",
+    "src/resume-context.mjs",
+    "src/sc-detail.mjs",
+    "src/auditor-context.mjs",
+    "src/caveat-context.mjs",
+    "src/room-context.mjs",
+    "src/observer-turn-feed.mjs",
+    "src/observer-turn-wait.mjs",
+    "src/observer-cancellation.mjs",
+    "src/observer-check.mjs",
+    "src/cli/handoff-context.mjs",
+    "src/cli/handoff-preview.mjs",
+    "src/cli/latest-session.mjs",
+    "src/cli/recall.mjs",
+    "src/cli/remote-context.mjs",
+    "src/cli/auditor-context.mjs",
+    "src/cli/caveat-context.mjs",
+    "src/cli/room-context.mjs",
+    "src/cli/observer-read.mjs",
+    "src/cli/observer-wait.mjs",
+    "src/cli/observer-check.mjs",
+    "src/observer-wait.machine.json"
+  ]
+}

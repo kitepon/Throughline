@@ -1,0 +1,48 @@
+{
+  "id": "observer-wait",
+  "version": "1",
+  "initial": "waiting",
+  "states": {
+    "waiting": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Polling the observer feed; ends on a change, timeout, cancellation or a resolver verdict.",
+      "on": {
+        "UNCHANGED": {
+          "target": "waiting"
+        },
+        "CHANGED": {
+          "target": "changed"
+        },
+        "TIMEOUT": {
+          "target": "timeout"
+        },
+        "CANCELLED": {
+          "target": "cancelled"
+        },
+        "RESYNC_REQUIRED": {
+          "target": "resync_required"
+        },
+        "AMBIGUOUS_PARENT": {
+          "target": "ambiguous_parent"
+        }
+      }
+    },
+    "changed": {
+      "type": "final"
+    },
+    "timeout": {
+      "type": "final"
+    },
+    "cancelled": {
+      "type": "final"
+    },
+    "resync_required": {
+      "type": "final"
+    },
+    "ambiguous_parent": {
+      "type": "final"
+    }
+  }
+}

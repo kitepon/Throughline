@@ -1,0 +1,29 @@
+{
+  "id": "storage-prune-watermark",
+  "version": "1",
+  "initial": "absent",
+  "states": {
+    "absent": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "The store was never pruned; ends at the first watermark.",
+      "on": {
+        "SET": {
+          "target": "active"
+        }
+      }
+    },
+    "active": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "A watermark is stored; it stays for the life of the store and never moves back.",
+      "on": {
+        "ADVANCE": {
+          "target": "active"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "id": "baton",
+  "version": "1",
+  "initial": "absent",
+  "states": {
+    "absent": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "No baton for the project; ends when /tl writes one.",
+      "on": {
+        "WRITE": {
+          "target": "active"
+        }
+      }
+    },
+    "active": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "A baton waits for a successor; ends when it is consumed, expires or is discarded.",
+      "on": {
+        "REPLACE": {
+          "target": "active"
+        },
+        "FUTURE_CONSUMER": {
+          "target": "active"
+        },
+        "CONSUME": {
+          "target": "consumed"
+        },
+        "EXPIRE": {
+          "target": "expired"
+        },
+        "DISCARD": {
+          "target": "discarded"
+        }
+      }
+    },
+    "consumed": {
+      "type": "final"
+    },
+    "expired": {
+      "type": "final"
+    },
+    "discarded": {
+      "type": "final"
+    }
+  }
+}

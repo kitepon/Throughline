@@ -4,30 +4,9 @@
 
 ## 導入・解除と設定信用
 
-```mermaid
-flowchart TD
-  CLI[install又はuninstall / project指定] --> Claude[Claude settings読取 / 製品hookを追加又は除去]
-  Claude --> Write[settingsを書込]
-  Write --> Scope{project指定か}
-  Scope -->|global installだけ| Auto[Claude auto設定に合わせhookを維持又は除去]
-  Scope -->|project| Commands[製品slash commandをcopy又は削除]
-  Auto --> Commands
-  Commands --> Global{globalか}
-  Global -->|yes| Codex[Codex hooksとfeature設定]
-  Codex --> Grok[Grokの製品専用hook file]
-  Grok --> Cursor[Cursor hooksを製品entryだけupsert又は除去]
-  Cursor --> Antigravity[Antigravity CLIのthroughline groupをhooks.jsonへupsert又は除去]
-  Antigravity --> Skill[Codexの製品skillをcopy又は削除]
-  Skill --> Task[install時だけVSCode monitor taskを必要時追加]
-  Global -->|project install| Task
-  Global -->|project uninstall| Output[結果をCLIへ返す]
-  Task --> Output
-  Write -->|後段失敗| Partial[先行fileは更新済み / 一括rollbackなし]
-  Codex -->|後段失敗| Partial
-  Output -.-> Host[hostがhookを信用しロードする / UI表示は別確認]
-```
+図は `diagrams show lifecycle_install` で表示する。
 
-対応hostはClaude Code、Codex、Grok、Cursor、Antigravity CLIの5つ。図はfileごとの作用を表し、すべての書込がatomic又は一transactionではない。globalの実行順序はClaude settings/auto→commands→Codex hooks/config→Grok→Cursor→Antigravity→Codex skill→monitor taskである。uninstallはmonitor taskや記憶DBを消さない。
+対応hostはClaude Code、Codex、Grok、Cursor、Antigravity CLIの5つ。すべての書込がatomic又は一transactionではない。globalの実行順序はClaude settings/auto→commands→Codex hooks/config→Grok→Cursor→Antigravity→Codex skill→monitor taskである。uninstallはmonitor taskや記憶DBを消さない。
 
 | 実file/関数 | 入力・所有・作用/返却 | 保持/失敗 |
 | --- | --- | --- |
@@ -44,22 +23,7 @@ hookのSessionStart/prompt-submitからのtask provisionも同じhelperへ接続
 
 hook命令の生成と実体照合は[hosts/hook-commands](../../src/hosts/hook-commands.mjs)、Codex設定の読取診断は[hosts/codex-hook-diagnosis](../../src/hosts/codex-hook-diagnosis.mjs)が所有する。install/doctor/factoryはこの2moduleへ依存し、2moduleからCLI/DB/外部processへのimportは無い。moduleのimportだけでは診断も書込も実行しない。
 
-```mermaid
-flowchart TD
-  Install["install / uninstall"] --> Commands["hosts/hook-commands: 命令生成・実体照合"]
-  Install --> Write["設定・配布の書込 / 順序・部分確定"]
-  Doctor["doctor: 対話表示・他の診断"] --> Inspect["hosts/codex-hook-diagnosis: 設定の観測"]
-  Factory["factory: 公開status / JSON"] --> Inspect
-  Factory --> Commands
-  Inspect --> Commands
-  Files[("hooks.json / config.toml: host設定")] --> Inspect
-  Inspect --> Result["diagnosis構造 / unreadable・例外も返す"]
-  Result --> Doctor
-  Result --> Factory
-  Legacy["install named export / doctor._internal"] -.->|同じ関数への互換参照| Commands
-  Legacy -.->|read関数への互換参照| Inspect
-  Write -.-> Host["信用・ロード・実hook発火・画面: host所有"]
-```
+図は `diagrams show lifecycle_function` で表示する。
 
 | 実file/関数 | 責任 | 保持 |
 | --- | --- | --- |
@@ -68,26 +32,7 @@ flowchart TD
 
 ## 自己更新・移行・readiness
 
-```mermaid
-flowchart TD
-  Update[self-update argv] --> OS{OS}
-  OS -->|Windows| Pre[global rootと現CLI identityを照合 / npm版取得]
-  Pre --> Stage[Windows package updater / journalでfile昇格]
-  OS -->|Linux又はmacOS| Npm[npm global latest更新]
-  Stage --> Identity[更新後global root / 版 / 公開CLI identityを照合]
-  Npm --> Identity
-  Identity --> New[新しいCLIをpost-install phaseで呼出]
-  New --> Verify[registryの現在版と新CLI版を照合]
-  Verify --> Install[installによるhost接続更新]
-  Install --> Migrate[migrate公開JSON / 製品DB transaction]
-  Migrate --> Diagnose[factory-diagnostics公開JSON]
-  Diagnose --> Accept[各schema / 版 / 状態を検証してupdated又はalready-current]
-  Identity -->|失敗| Failed[固定stageとnonzero / 先行更新を成功扱いしない]
-  Install -->|失敗| Failed
-  Migrate -->|失敗| Failed
-  Diagnose -->|失敗| Failed
-  Accept -.-> Runtime[実harness稼働 / 本人会話 / 本番受入は別確認]
-```
+図は `diagrams show lifecycle_self_update` で表示する。
 
 Windowsのpackage昇格中のjournal/rollbackは[OS詳細](current-continuation.md)の範囲で、後続install/DB migration/diagnosticの全体を巻き戻さない。Unix npm更新後の検証失敗でも自動downgradeはしない。
 
@@ -104,22 +49,7 @@ doctorのcheckは表示結果を返すhelperで、各検査失敗をCLI全体の
 
 ## Monitorと端末表示
 
-```mermaid
-flowchart TD
-  Main[monitor main / argv] --> Mode{diagか}
-  Mode -->|yes| Diag[TTY/env診断の表示とlast-diag保存 / exit]
-  Mode -->|no| Terminal[カーソル非表示 / TTY raw modeとsize query]
-  Terminal --> Tick[1秒tick / 10秒の経過時間表示 / resize]
-  Tick --> State[readAllSessionStates / Codex rollout discovery]
-  State --> Live[実file mtime / live usage / 最後のstate値を合成]
-  Live --> Filter[project又はsession / stale条件 / 更新順]
-  Filter --> View[CJKとANSIセル幅 / 画面描画]
-  View --> Tick
-  Main --> Signal[SIGINT / SIGTERM / crash]
-  Signal --> Cleanup[timer解除 / raw mode解除 / cursor復元 / exit]
-  State -->|読取失敗| Retry[frame又はdiscovery診断 / 次tickへ]
-  Retry --> Tick
-```
+図は `diagrams show lifecycle_function` で表示する。
 
 | 実file/関数 | 所有・作用と返却 | 保持/失敗/cleanup |
 | --- | --- | --- |
@@ -137,54 +67,17 @@ flowchart TD
 
 `l1-backend-recovery.json` の状態（再起動をまたいで残る。ADR 0087）:
 
-| 状態 | 出来事 | 次の状態 |
-| --- | --- | --- |
-| 無し | 失敗 | 失敗中（reported=false） |
-| 無し | 成功 | 無し |
-| 失敗中 | 失敗（24時間未満） | 失敗中（reportedは変えない） |
-| 失敗中 | 失敗（24時間以上） | 失敗中（reported=true）、runtime errorを記録 |
-| 失敗中（reported=false）・壊れたfile | 成功 | 無し |
-| 失敗中（reported=true）・解決待ち | 成功、resolveがrecorded/disabled | 無し |
-| 失敗中（reported=true）・解決待ち | 成功、resolveがそれ以外か例外 | 解決待ち（first_failure_at=null） |
-| 解決待ち | 失敗 | 失敗中（いまから24時間、reported=true） |
-| 壊れたfile | 失敗 | 失敗中（reported=false） |
-| どの状態も | 書き換えの失敗・process終了 | 直前のfileが残り、次の成功でやり直す |
+状態機械の正本は [l1-backend-recovery.machine.json](../../src/l1-backend-recovery.machine.json)。解決待ちの後の失敗は、そこから新しい24時間（reported=true）として数える。回復fileの書換えの失敗やprocess終了では直前のfileが残り、次の成功でやり直す。
 
 `dataRoot()/grok-events/<sha256>`（Grok の出来事の印。[ADR 0088](../adr/0088-grok-event-claim.md)、`storage export` は写さない）:
 
-| 状態 | 出来事 | 次の状態 |
-| --- | --- | --- |
-| 無し | Grok の出来事を取る（`wx`で作成） | 取得済み |
-| 取得済み | 同じ出来事の2つ目 | 取得済み（2つ目は何も書かず終了） |
-| 取得済み（24時間超） | 後の `session_start` を取った process の掃除 | 無し |
-| 取得済み | 取った process の失敗・終了、再起動 | 取得済み（もう一方は引き継がない） |
+状態機械の正本は [grok-event-claim.machine.json](../../src/hosts/grok-event-claim.machine.json)。出来事は`wx`の作成で取り、2つ目は何も書かず終了する。取ったprocessが失敗・終了・再起動しても印は残り、もう一方は引き継がない。24時間を超えた印は、後の `session_start` を取ったprocessが消す。
 
 印を待つ処理は無いので、解放は要らず、何も止まらない。
 
 ## Runtime error: 観測・受領・解決・保持
 
-```mermaid
-flowchart TD
-  Hook[hook失敗又は復帰確認] --> Child[bounded observer子process / 固定codeと許可context]
-  Child --> Config[製品collection設定 / 未設定はdisabled]
-  Config --> Lock[private dirとSQLite lock / BEGIN IMMEDIATE]
-  Lock --> Record[固定fingerprint / count / sequence / open又はresolved]
-  Record --> Replace[ACL又はmodeを検証 / temp renameでstore置換]
-  Replace --> Sidecar[必要時だけcontextとsource-checkを別fileへ]
-  Sidecar --> Unlock[lock transaction終了 / close]
-  Unlock --> Public[snapshot / 許可field / cursor / resolution]
-  Entry[hook入口report trigger又は明示report] --> Enabled[別のreporting設定 / 既定通信OFF]
-  Enabled --> Claim[lock下でnext-attemptを先に保存]
-  Claim --> Public
-  Public --> Sign[credential検証 / 許可snapshotをHMAC署名]
-  Sign --> Send[指定宛先のみ / redirect拒否 / 10秒timeout]
-  Send --> Verified{200 / accepted / 同report ID / 応答署名}
-  Verified -->|yes| Ack[取得pageのcursorだけack]
-  Verified -->|no又は不明| Pending[ackを進めずpending保持]
-  Ack --> State[last-result / success版 / 次時刻を保存]
-  Pending --> State
-  Public --> Compact[ack済み / resolved / 保持期限超だけ削除]
-```
+図は `diagrams show runtime_errors_record`、`diagrams show runtime_errors_report` で表示する。
 
 ロック用SQLiteのtransactionはJSON store/context/source-check全fileのrollback機構ではない。store置換後にsidecar失敗やCOMMIT失敗が起これば、先行fileを戻さない。失敗は公開診断に出すbest-effortで、記憶本体の確定とは別。
 

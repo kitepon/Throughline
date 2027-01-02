@@ -1,0 +1,63 @@
+{
+  "id": "session-kind",
+  "version": "1",
+  "initial": "unlabelled",
+  "states": {
+    "unlabelled": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "No kind recorded; ends when the session is marked fork or clone, or gets main records.",
+      "on": {
+        "MARK_FORK": {
+          "target": "fork"
+        },
+        "MARK_CLONE": {
+          "target": "clone"
+        },
+        "APPEND_MAIN": {
+          "target": "main"
+        }
+      }
+    },
+    "main": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Holds main records; never relabelled.",
+      "on": {
+        "CONFLICT": {
+          "target": "main"
+        }
+      }
+    },
+    "fork": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Marked fork; kept for the life of the session.",
+      "on": {
+        "MARK_FORK": {
+          "target": "fork"
+        },
+        "CONFLICT": {
+          "target": "fork"
+        }
+      }
+    },
+    "clone": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "Marked clone; kept for the life of the session.",
+      "on": {
+        "MARK_CLONE_SAME": {
+          "target": "clone"
+        },
+        "CONFLICT": {
+          "target": "clone"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "owner": "リヴァリン",
+  "botId": "bot-220e0f1b",
+  "external": false,
+  "source": [
+    "src/db.mjs",
+    "src/session-kind.mjs",
+    "src/session-merger.mjs",
+    "src/baton.mjs",
+    "src/pending-handoff.mjs",
+    "src/storage-prune.mjs",
+    "src/storage-prune-watermark.mjs",
+    "src/cli/migrate.mjs",
+    "src/cli/storage.mjs",
+    "scripts/repair-merge-cycles.mjs",
+    "src/storage-prune.machine.json",
+    "src/storage-prune-watermark.machine.json",
+    "src/baton.machine.json",
+    "src/session-kind.machine.json"
+  ]
+}

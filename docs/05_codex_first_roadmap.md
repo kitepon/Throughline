@@ -128,27 +128,7 @@ origin/turnで重複を除いて構成する。過去の注入文を再帰的に
 
 ### 処理順と進行状態
 
-```mermaid
-sequenceDiagram
-    participant H as Codex旧タスク
-    participant F as Throughlineフック
-    participant W as Throughline継続処理
-    participant D as 配送ライブラリ
-    participant N as Codex新タスク
-    H->>F: PreCompact(auto)
-    F->>F: 要求と旧turn境界を保存
-    F->>W: 同じ引き継ぎIDで開始
-    F-->>H: continue=false
-    H-->>W: 旧turn停止の証拠
-    W->>W: capture・要約・snapshot確定
-    W->>N: 作成・設定継承・記憶注入
-    W->>N: Desktopへ表示要求
-    W->>W: 表示後の実効設定を確認
-    W->>D: 新threadへ継続指示を一度送信
-    D->>N: 公式queueへ登録
-    N-->>W: 指示IDに対応する作業開始と進捗
-    W->>W: continuedを記録
-```
+図は `diagrams show continuation_codex_auto` で表示する。状態機械の正本は [codex-auto-handoff.machine.json](../src/codex-auto-handoff.machine.json)。
 
 | 状態 | 進める条件 |
 |---|---|

@@ -1,0 +1,35 @@
+{
+  "id": "windows-update-lock",
+  "version": "1",
+  "initial": "unlocked",
+  "states": {
+    "unlocked": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "No lock folder; ends when an updater creates it.",
+      "on": {
+        "ACQUIRE": {
+          "target": "locked"
+        }
+      }
+    },
+    "locked": {
+      "tags": [
+        "open-ended"
+      ],
+      "description": "An updater holds the lock folder; ends when it releases it. A stale lock is taken over, a live one rejects the caller.",
+      "on": {
+        "RELEASE": {
+          "target": "unlocked"
+        },
+        "TAKEOVER_STALE": {
+          "target": "locked"
+        },
+        "REJECT_LIVE": {
+          "target": "locked"
+        }
+      }
+    }
+  }
+}

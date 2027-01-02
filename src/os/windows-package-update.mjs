@@ -4,6 +4,10 @@ import { basename, dirname, join, relative, resolve, isAbsolute, sep } from 'nod
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { loadFlatMachine, nextState } from '../flat-machine.mjs';
+
+const JOURNAL = loadFlatMachine(new URL('./windows-package-update.machine.json', import.meta.url));
+const LOCK = loadFlatMachine(new URL('./windows-update-lock.machine.json', import.meta.url));
 
 /** No directory moves: a mapped native DLL may be read but cannot be renamed on Windows. */
 export function packageFiles(root, prefix = '') {
@@ -57,12 +61,12 @@ export function promoteWindowsPackage(source, target, journal, { replace = atomi
     mkdirSync(dirname(saved), { recursive: true }); copyFileSync(join(target, entry.rel), saved);
   }
   const state = { schema: 'throughline.package_update_journal.v1', target, beforeVersion: old.version,
-    afterVersion: next.version, phase: 'prepared', entries };
+    afterVersion: next.version, phase: JOURNAL.initial, entries };
   const save = () => atomicWrite(join(journal, 'journal.json'), `${JSON.stringify(state)}\n`);
   save();
   const changed = [];
   try {
-    state.phase = 'promoting'; save();
+    state.phase = nextState(JOURNAL, state.phase, 'PROMOTE'); save();
     for (const entry of entries) {
       if (entry.incoming) replace(join(target, entry.rel), readFileSync(join(source, entry.rel)));
       else rmSync(join(target, entry.rel));
@@ -71,7 +75,7 @@ export function promoteWindowsPackage(source, target, journal, { replace = atomi
     for (const rel of incoming) if (!readFileSync(join(target, rel)).equals(readFileSync(join(source, rel)))) {
       throw new Error('update_file_verification_failed');
     }
-    state.phase = 'promoted'; save();
+    state.phase = nextState(JOURNAL, state.phase, 'COMPLETE'); save();
     return { changed: changed.length, verified: incoming.length };
   } catch (cause) {
     try {
@@ -79,7 +83,7 @@ export function promoteWindowsPackage(source, target, journal, { replace = atomi
         if (entry.existed) atomicWrite(join(target, entry.rel), readFileSync(join(journal, 'before', entry.rel)));
         else rmSync(join(target, entry.rel));
       }
-      state.phase = 'rolled_back'; save();
+      state.phase = nextState(JOURNAL, state.phase, 'ROLLBACK'); save();
     } catch (rollback) {
       throw new AggregateError([cause, rollback], 'package_update_rollback_failed');
     }
@@ -149,7 +153,7 @@ function recoverDeadJournal(recoveryRoot, target, named) {
     if (item.existed) atomicWrite(join(target, item.rel), readFileSync(join(journal, 'before', item.rel)));
     else rmSync(join(target, item.rel), { force: true });
   }
-  state.phase = 'rolled_back';
+  state.phase = nextState(JOURNAL, state.phase, 'ROLLBACK');
   atomicWrite(path, `${JSON.stringify(state)}\n`);
 }
 
@@ -214,7 +218,8 @@ export function updateWindowsPackage({ target, version, beforeVersion, npm, reco
       if (scratch) rmSync(scratch, { recursive: true, force: true });
       if (!rollbackFailed) rmSync(journal, { recursive: true, force: true });
     } finally {
-      if (!rollbackFailed && !keepLock && readOwner(lock)?.token === token) rmSync(lock, { recursive: true });
+      if (!rollbackFailed && !keepLock && readOwner(lock)?.token === token &&
+          nextState(LOCK, 'locked', 'RELEASE') === 'unlocked') rmSync(lock, { recursive: true });
     }
   }
 }

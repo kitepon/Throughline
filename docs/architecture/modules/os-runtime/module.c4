@@ -1,0 +1,73 @@
+model {
+  os-runtime = module 'os-runtime' {
+    description 'Talks to the operating system: paths, private files, processes, terminals, Windows ACL and package update, logs.'
+
+    p_storage_roots = port 'storage roots' { metadata { entry 'src/storage-roots.mjs' } }
+    p_host_homes = port 'host homes' { metadata { entry 'src/host-homes.mjs' } }
+    p_project_path = port 'project path' { metadata { entry 'src/project-path.mjs' } }
+    p_private_fs = port 'private fs' { metadata { entry 'src/private-fs.mjs' } }
+    p_process_spawn = port 'process spawn' { metadata { entry 'src/os/portable-spawn-sync.mjs' } }
+    p_windows_acl = port 'windows acl' { metadata { entry 'src/os/windows-acl.mjs' } }
+    p_windows_update = port 'windows update' { metadata { entry 'src/os/windows-package-update.mjs' } }
+    p_terminals = port 'terminals' { metadata { entry ['src/os/pty-run.mjs', 'src/os/claude-terminal.mjs', 'src/os/macos-terminal.mjs'] } }
+    p_logging = port 'logging' { metadata { entry ['src/hook-failure-log.mjs', 'src/bounded-log.mjs'] } }
+    p_jsonl_lines = port 'jsonl lines' { metadata { entry 'src/jsonl-lines.mjs' } }
+    p_env_constants = port 'env constants' { metadata { entry ['src/env-switch.mjs', 'src/constants.mjs'] } }
+    p_flat_machine = port 'flat machine' { metadata { entry 'src/flat-machine.mjs' } }
+    p_terminal_size = port 'terminal size' { metadata { entry 'src/terminal-size.mjs' } }
+    p_decision_log = port 'decision log' { metadata { entry 'src/decision-log.mjs' } }
+    p_app_paths = port 'app paths' { metadata { entry 'src/os/paths.mjs' } }
+    p_codex_runtime = port 'codex runtime' { metadata { entry 'src/os/codex-runtime.mjs' } }
+    p_open_url = port 'open url' { metadata { entry 'src/os/open-url.mjs' } }
+    p_shell = port 'shell' { metadata { entry 'src/os/shell.mjs' } }
+    p_powershell_quote = port 'powershell quote' { metadata { entry 'src/os/powershell-quote.mjs' } }
+    p_resolve_program = port 'resolve program' { metadata { entry 'src/os/resolve-program.mjs' } }
+
+    paths = part 'paths' { metadata { source ['src/storage-roots.mjs', 'src/host-homes.mjs', 'src/project-path.mjs', 'src/private-fs.mjs', 'src/os/paths.mjs', 'src/os/app-dirs.mjs', 'src/os/resolve-program.mjs', 'src/env-switch.mjs', 'src/constants.mjs'] } }
+    process = part 'process' { metadata { source ['src/os/portable-spawn-sync.mjs', 'src/os/powershell-quote.mjs', 'src/os/shell.mjs', 'src/os/codex-runtime.mjs', 'src/os/open-url.mjs', 'src/terminal-size.mjs'] } }
+    terminals = part 'terminals' { metadata { source ['src/os/pty-run.mjs', 'src/os/claude-terminal.mjs', 'src/os/macos-terminal.mjs', 'src/os/windows-terminal-runtime.mjs'] } }
+    windows_acl = part 'windows acl' { metadata { source ['src/os/windows-acl.mjs'] } }
+    windows_update = part 'windows update' { metadata { source ['src/os/windows-package-update.mjs'] } }
+    logging = part 'logging' { metadata { source ['src/hook-failure-log.mjs', 'src/bounded-log.mjs', 'src/decision-log.mjs', 'src/jsonl-lines.mjs'] } }
+    machines = part 'machines' { metadata { source ['src/flat-machine.mjs'] } }
+    update_journal = store 'journal.json'
+    update_lock = store '.throughline-update-lock/owner.json'
+    hook_failure_log = store 'hook-failures.log'
+  }
+
+  os-runtime.logging -[calls]-> os-runtime.paths
+  os-runtime.paths -[calls]-> os-runtime.logging
+  os-runtime.paths -[calls]-> os-runtime.windows_acl
+  os-runtime.process -[calls]-> os-runtime.paths
+  os-runtime.terminals -[calls]-> os-runtime.paths
+  os-runtime.terminals -[calls]-> os-runtime.process
+  os-runtime.terminals -[calls]-> os-runtime.windows_update
+  os-runtime.windows_acl -[calls]-> os-runtime.paths
+  os-runtime.windows_update -[calls]-> os-runtime.machines
+  os-runtime.process -[wire]-> system.p_programs 'helper process' { metadata { caller 'src/os/portable-spawn-sync.mjs#spawnPortableSync' } }
+  os-runtime.process -[wire]-> system.p_programs 'helper process' { metadata { caller 'src/os/portable-spawn-sync.mjs#spawnPortable' } }
+  os-runtime.windows_acl -[wire]-> system.p_programs 'pwsh.exe' { metadata { caller 'src/os/windows-acl.mjs#spawnWindowsAcl' } }
+  os-runtime.windows_update -[writes]-> os-runtime.update_journal { metadata { caller 'src/os/windows-package-update.mjs#updateWindowsPackage' } }
+  os-runtime.windows_update -[writes]-> os-runtime.update_lock { metadata { caller 'src/os/windows-package-update.mjs#takeLock' } }
+  os-runtime.logging -[writes]-> os-runtime.hook_failure_log { metadata { caller 'src/hook-failure-log.mjs#logHookFailure' } }
+}
+
+views {
+  view os_runtime_function of os-runtime {
+    title 'os-runtime'
+    include *, * -> os-runtime, os-runtime -> *
+  }
+
+  dynamic view os_runtime_spawn {
+    title 'Start a helper program without a shell'
+    os-runtime.terminals -> os-runtime.process 'argv of the program'
+    os-runtime.process -> system.p_programs 'spawned helper process'
+    os-runtime.process <- system.p_programs 'status and output'
+  }
+
+  dynamic view os_runtime_windows_update {
+    title 'Windows self-update with lock and journal'
+    os-runtime.windows_update -> os-runtime.update_lock 'take the update lock, take over a stale one'
+    os-runtime.windows_update -> os-runtime.update_journal 'prepared, promoting, promoted or rolled_back'
+  }
+}
